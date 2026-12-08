@@ -352,25 +352,37 @@ Phase 2B 的当前界面参考见 [`docs/images/phase-2b-ui-reference`](docs/ima
 
 ---
 
-# Phase 3：MacBook Neo LOCAL / REMOTE 键盘模式
+# Phase 3：macOS Controller LOCAL / REMOTE 键盘模式
 
 Phase 2 完成后开始。
 
-目标设备：MacBook Neo。
-
-第一版只做键盘，不做触控板。
+首个真实验证设备仍为 MacBook Neo；Mac mini 作为控制端时复用同一 macOS Controller 行为模型。第一版只做键盘，不做触控板。
 
 ## 行为
 
+## 冻结的模式语义
+
 ### LOCAL
 
-- 快捷键作用于 Neo 本机；
-- 不影响 macOS 原有操作。
+- 选定的系统级快捷键作用于控制端本机；
+- 普通键盘输入和未纳入 Controller 的快捷键保持原系统与 UU 行为；
+- LOCAL 只控制选定系统动作，UU 窗口里的普通输入仍可照常进入远端。
 
 ### REMOTE
 
-- 选定快捷键只作用于远程 Mac mini；
-- Neo 本机不能同时消费同一次快捷键。
+- 选定的系统级快捷键只作用于远程 Mac；
+- 控制端本机不能同时消费同一次快捷键；
+- Controller 运输的是“切换窗口”“切换 Space”“区域截图”等动作意图，底层键码允许按控制端平台和远端系统分别实现。
+
+## LOCAL / REMOTE 切换键
+
+2026-12-08 冻结采用 **单独点按 Control** 作为会话内 LOCAL / REMOTE 切换动作。
+
+- 只有 Control 按下后未与其他键组成快捷键、随后单独松开时才切换模式；
+- `Ctrl+C`、`Ctrl+Option+←/→` 等组合继续把 Control 当普通修饰键；
+- 新 UU 会话从 LOCAL 开始；
+- 切换状态只在当前会话有效，不跨会话持久化；
+- 每次切换给出轻量的“本机”或“远端 · <目标设备>”状态提示，菜单栏可保留常驻状态。
 
 ### 安全恢复
 
@@ -386,17 +398,30 @@ Phase 2 完成后开始。
 
 先只验证：
 
-> REMOTE 模式下能否阻止 Neo 本机消费 Alt+Tab，并让同一组合稳定到达 Mac mini，由 Mac mini 上现有 AltTab 处理。
+> REMOTE 模式下能否阻止控制端本机消费应用切换动作，并让同一用户意图稳定到达 Mac mini，由 Mac mini 上现有 AltTab 处理。
 
-通过后再做：
+Neo 继续作为首验设备。Mac mini 作为控制端时在同一 macOS Controller 能力稳定后复用，不另建第二套键盘路由。
 
-- 固定 LOCAL / REMOTE 切换快捷键；
-- 轻量状态提示；
-- 快速回到 LOCAL；
-- 不修改 UU远程 本体；
-- 不先做复杂配置界面。
+通过 Alt+Tab 技术门后，再把第一批动作扩到：
 
-不把“自动选择 UU 显示标签”列为本阶段目标；当前设备专属屏已可正常使用，不为非必要体验继续扩张。
+- 应用切换；
+- 上一个 / 下一个 Space；
+- 区域截图到远端剪贴板；
+- 轻量状态提示与快速回到 LOCAL。
+
+不修改 UU远程 本体，不先做复杂配置界面，也不把“自动选择 UU 显示标签”列为本阶段目标。
+
+## 2026-12-08 Mac mini 临时兼容方案
+
+在 Controller 上线前，Mac mini 作为 UU 控制端时先由 Local Compute 对实体 Keychron 做三个窄范围 UU 前台修复：
+
+- `Command+Tab` / `Shift+Command+Tab` 继续走既有 AltTab 状态机；
+- `Ctrl+Option+←/→` 继续执行 Mac mini 本机 Space 切换；
+- `Option+Shift+S` 继续执行 Mac mini 本机区域截图到剪贴板。
+
+这些临时分支必须限定实体 Keychron 与 UU 前台，不得扩大到远端软件输入，因此 ThinkPad、Legion、Neo → Mac mini 的既有 `windows / mac / off` 入站语义保持不变。
+
+Controller 接管这些动作后，应从 UU远程 的静态“仅控制端响应快捷键”中撤掉对应动作，由 LOCAL / REMOTE 状态决定本机或远端归属；静态白名单只作为 Controller 上线前的临时兼容层。
 
 ---
 
@@ -406,15 +431,15 @@ Phase 3 稳定后，把同一行为模型带到 ThinkPad / Legion。
 
 目标：
 
-- LOCAL：快捷键作用于 Windows 本机；
-- REMOTE：选定快捷键只作用于远程 Mac；
+- LOCAL：选定的系统级快捷键作用于 Windows 本机；
+- REMOTE：同一用户意图只作用于远程 Mac；
+- 单独点按 Control 继续作为会话内 LOCAL / REMOTE 切换动作；
+- `Ctrl+C` 等正常 Control 组合保持原修饰键语义；
 - 会话结束、Controller 退出或异常时恢复 LOCAL。
 
-复用 Phase 3 的模式语义、状态提示和恢复规则。
+复用 Phase 3 的模式语义、动作意图、状态提示和恢复规则。Windows 底层按自己的稳定机制实现，不为了跨平台统一代码引入重量级框架。
 
-Windows 底层按自己的稳定机制实现，不为了跨平台统一代码引入重量级框架。
-
-实际验证前不假设 Alt、Win、Ctrl 到远端 macOS 修饰键的最终组合。
+第一批用户意图与 macOS Controller 对齐：应用切换、Space 切换和区域截图。实际验证前不假设 Alt、Win、Ctrl 到远端 macOS 修饰键的最终组合；Windows 的物理组合可以不同，但 REMOTE 到达远端后必须完成同一动作意图。
 
 ---
 

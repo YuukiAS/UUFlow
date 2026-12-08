@@ -358,8 +358,6 @@ Phase 2 完成后开始。
 
 首个真实验证设备仍为 MacBook Neo；Mac mini 作为控制端时复用同一 macOS Controller 行为模型。第一版只做键盘，不做触控板。
 
-## 行为
-
 ## 冻结的模式语义
 
 ### LOCAL

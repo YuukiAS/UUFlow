@@ -166,189 +166,201 @@ Phase 1 的产品行为、真实设备验收、自动回归和文档已经一致
 
 ---
 
-# Phase 2：UUFlow 产品化与单一控制端状态源
+# Phase 2：UUFlow 自动键盘状态源
 
-这是 Phase 1 收口后的下一阶段。
+**状态：TODO。前置条件已完成。**
 
-本阶段先完成产品身份和状态源统一，再进入 LOCAL / REMOTE Controller。目标是把现在分散在 UUFlow 与 Local Compute 的“当前控制端是谁”收敛成一个事实源。
+2026-12-13，Local Compute 已完成 Manual Keeper 第一阶段：Mac mini 当前由用户明确选择 `windows / mac / off`，现有 `session.py` 与 Karabiner 规则继续负责执行；旧 `UUReadState.swift`、UU executable offset、plist、Cache.db 和私有设备 API reader 已退出 active runtime。Phase 2 不再恢复或替代这条旧 reader，而是在 Manual Keeper 之上增加 UUFlow 自动状态源。
 
-## 步骤 1：产品正式改名为 UUFlow — DONE
+本阶段只解决一件事：
 
-用户可见产品全面改名：
+> UUFlow 根据已经存在的远程会话与控制端信息自动决定 `windows / mac / off`，Local Compute 继续执行现有键盘后端。
 
-- App：UUFlow.app
-- About / Settings / Welcome / 状态栏：UUFlow
-- README / 用户文档：UUFlow
-- 安装包、窗口标题和面向用户的提示：UUFlow
-- GitHub 仓库继续使用 YuukiAS/UUFlow
+本阶段不重写现有 Karabiner 规则，不把 fallback 改成长期开启，不实现新的原生键盘后端，也不让 UUFlow 安装依赖 Karabiner。
 
-内部 Swift target、兼容路径和 bundle identity 暂不做无功能价值的大规模重命名。
+## 2.1 控制端绑定增加键盘语义
 
-### 迁移要求
+扩展现有 `ControllerBinding`：
 
-改名不得造成：
+```text
+controller name
+→ screen
+→ mainDuringSession
+→ keyboardMode: windows | mac | off
+```
 
-- 现有配置丢失；
-- 屏幕身份变化；
-- 辅助功能权限无必要失效；
-- 还原账丢失；
-- 新增一套平行 Application Support 数据目录。
+控制端名称继续使用 UU 实际给出的原文并精确匹配。键盘语义与屏幕路由属于同一条控制端绑定，但两者可以独立取值；例如显式旁路屏幕的电脑控制端仍可使用 `windows` 键盘语义。
 
-如果 App 文件名从 Snug.app 改为 UUFlow.app 会影响已有授权或安装替换流程，必须先设计一次性迁移和回滚，再切换；不能靠用户反复重新授权来证明改名成功。
+第一次遇到新控制端时：
 
-2026-11-26 Mac mini 实机迁移完成：bundle ID、原配置、route、screen ID 与还原账均保留；旧 App 只在新 App 成功启动后移除。当前机器使用 ad-hoc 签名，改名后旧 TCC 记录表面开启但实际失效，删除旧条目并重新加入 `UUFlow.app` 一次后已恢复授权。开机启动保持单一 UUFlow 项。
+- 若控制端名称能在 UU 当前设备列表中唯一对应，且设备图标的 AXDescription 能可靠给出 `windows` 或 `macos`，可用它建立 Windows/Mac 默认语义；
+- 平台信息缺失、重复或冲突时保持 `off`，由用户在“控制端规则”里选择一次；
+- 后续优先使用已经保存的精确控制端绑定，不依赖平台图标持续存在；
+- 禁止根据设备名称字符串猜平台。
 
-## 步骤 2：移除上游运行时自动更新 — DONE
+手机和平板默认键盘语义为 `off`，除非以后有单独产品需求。
 
-当前 fork 已经有独立功能，不能再把 zephyr4123/snug 的 release 当成 UUFlow 的可安装“新版本”。
+## 2.2 当前会话的自动状态与人工覆盖
 
-因此正式移除运行时：
+不增加跨会话持久的全局 keyboard policy。
 
-- 启动自动检查；
-- “检查更新”设置；
-- 更新源选择；
-- 新版本弹窗；
-- 指向上游 zephyr4123/snug 和 dl.zephyrxiang.com/snug 的 update feed；
-- 任何会把当前 UUFlow 自动替换成上游 Snug build 的路径。
+每个新 `RemoteSession` 默认进入“自动”。当前会话允许用户临时选择：
 
-保留开发阶段真正需要的：
+```text
+自动 / Windows / Mac / 不接管
+```
 
-- build；
-- check；
-- install；
-- 本地打包能力。
+人工选择只覆盖当前远程会话。15 秒重连窗口仍属于同一次会话，因此覆盖继续保留；`RemoteSession.ended` 后清除人工覆盖，下次会话重新从“自动”开始。
 
-公开发布 UUFlow 之前，再单独设计 UUFlow 自己的 release / update source；本阶段不为未来发布提前造第二套更新系统。
+自动状态只需要表达：
 
-## 步骤 3：UUFlow 成为唯一控制端状态源
+- 当前有效模式：`windows | mac | off`；
+- 当前模式是否因为控制端证据暂时丢失而沿用；
+- 当前确认的控制端名称（如有）。
 
-现状存在两套识别：
+无需为此再建立一套复杂、持久的状态机配置。
 
-1. UUFlow 为了设备路由读取当前控制端；
-2. Local Compute 的 UUReadState.swift 另外读取 UU executable 固定 offset、解密 plist、读取 Cache.db 并调用私有接口，只为了再次判断 Windows/macOS。
+## 2.3 自动判断规则
 
-第二套链路已经因为 UU 更新移动二进制常量而真实失效过。
+键盘语义与屏幕路由的风险不同。屏幕路由在控制端名字不明确时继续旁路；键盘模式在同一会话里“暂时看不清”时需要保持最后确认结果，避免一次 AX 抖动把整组快捷键清零。
 
-最终应改成：
+规则冻结为：
 
-    UU远程
-      ↓
-    UUFlow 已有控制端读取
-      ↓
-    控制端名称 + 平台 / 显式设备绑定
-      ↓
-    UUFlow 本地状态
-      ↓
-    Local Compute auto.py
-      ↓
-    Karabiner windows / mac / off
+| 当前观测 | 键盘处理 |
+| --- | --- |
+| 单一、已绑定控制端 | 立即使用其 `keyboardMode` |
+| 单一、新控制端，平台可可靠判定 | 使用 Windows/Mac 默认语义，并进入可保存的控制端规则 |
+| 单一、新控制端，平台无法可靠判定 | `off`，提示用户选择一次 |
+| 控制端名称暂时读不到，但远程会话仍存在 | 保持本次会话最后确认模式，标记为“沿用” |
+| 多行陈旧控制端，仍包含最后确认的控制端 | 保持最后确认模式，标记为“沿用” |
+| 多行控制端且最后确认控制端已经不在其中 | `off`，等待信息重新收敛 |
+| 本次会话从未确认过模式且控制端不明确 | `off` |
+| 明确读到另一台已绑定控制端 | 立即切换到新控制端保存的模式 |
+| 15 秒重连窗口内 | 保持当前模式 |
+| `RemoteSession.ended` | `off`，清除沿用状态与人工覆盖 |
 
-### 平台来源优先级
+“识别失败”和“会话结束”必须保持为两个不同事件：前者可以沿用已确认模式，后者必须回到 `off`。
 
-优先复用已有能力：
+## 2.4 UUFlow → Local Compute 状态合同
 
-1. 当前 UU 辅助功能树中若存在可靠的平台信息，直接读取；
-2. 如当前 UI 已不暴露平台，则复用 Phase 1 已确认的控制端名称绑定，在设备配置中显式声明键盘语义；
-3. 不再引入新的 UU binary/private API 识别链。
+UUFlow 原子写一个无敏感信息的小型本地 JSON。最小字段：
 
-禁止根据设备名称字符串猜平台。
+```json
+{
+  "schema_version": 1,
+  "episode_active": true,
+  "effective_mode": "windows",
+  "held": false,
+  "controller_name": "THINKPAD-E16",
+  "updated_at": 0
+}
+```
 
-### 最小本地状态合同
+约定：
 
-UUFlow 输出无敏感数据的本地状态，至少表达：
+- 状态变化立即写；
+- 活跃期间每 5 秒刷新一次心跳；
+- Local Compute helper 每 1–2 秒读取即可；
+- 状态文件缺失、损坏、schema 不支持或超过 20 秒未刷新时，helper 执行 `off`；
+- helper 启动后先检查状态新鲜度，再决定是否应用模式；
+- UUFlow 正常退出时主动写 `episode_active=false, effective_mode=off`；
+- UUFlow 崩溃或完全卡死时，心跳停止，helper 最迟在 20 秒失效门槛后回到 `off`；
+- 不输出 token、device ID、UU 账号、请求头或其他凭据。
 
-- schema version；
-- remote 是否为 UU；
-- 当前是否存在有效控制端；
-- controller name；
-- controller platform（如可可靠取得）；
-- keyboard mode：windows | mac | off；
-- observation timestamp。
+因此两类故障固定为：
 
-必须保证：
+```text
+控制端识别暂时失败，但 UUFlow 仍活着
+→ 心跳继续
+→ 同一会话保持最后确认模式
 
-- 状态变化及时更新；
-- 活跃时有低频新鲜度证明；
-- UUFlow 退出、崩溃、辅助功能读取失败、控制端不明确、手机/平板控制或状态过期 → off；
-- 不输出 token、device ID、UU 账号、请求头或其他敏感信息。
+UUFlow 整体失活
+→ 心跳停止
+→ 20 秒后 Local Compute helper → off
+```
 
-### 当前键盘语义必须在 UI 中可见
+## 2.5 Local Compute 后端边界
 
-用户不看日志或状态文件，也必须能从 UUFlow 界面知道当前键盘语义是 `windows`、`mac` 还是 `off`。
+Mac mini 继续使用已经验收的：
 
-- 状态展示必须融入现有视觉体系，不单独堆一个突兀的新窗口或大型面板；
-- 优先复用设置页现有状态区域、菜单栏状态或其他合适位置；
-- 最终位置根据实施 2B 时的实际界面决定，不能只凭代码结构预设；
-- 如果仅从代码无法可靠判断布局，先截取当时的 UUFlow 设置页、状态栏和相关页面供审阅，再确定位置；
-- UI 只展示状态，不作为键盘控制逻辑的数据源；
-- `windows / mac / off` 必须来自同一套 UUFlow controller state，与本地状态合同共享事实源。
+```text
+session.py off
+session.py mac
+session.py windows
+```
 
-Phase 2B 的当前界面参考见 [`docs/images/phase-2b-ui-reference`](docs/images/phase-2b-ui-reference)。这些截图只用于后续判断状态放置位置，不代表 2B 已实现。
+以及现有 fallback / `uu_remote_active` 切换顺序。
 
-## 步骤 4：Local Compute 影子消费，再切生产
+Phase 2 只把 Manual Keeper 的“用户手动状态源”替换为“UUFlow 自动状态源 + 当前会话人工覆盖”。现有 193 条 UU 相关 Karabiner 规则不重写，`session.py` 不重构，fallback 不改成长期开启。
 
-跨仓库职责：
+Karabiner 仍是可选 backend。没有 Karabiner 的普通 Mac 仍可完整使用 UUFlow 的专属屏、路由、触控、临时主屏和控制端识别；界面只显示：
 
-### UUFlow
+```text
+键盘语义：Windows / Mac / 不接管
+键盘增强：未安装
+```
 
-负责：
+未来若产品需要无 Karabiner 的通用键盘增强，再单独设计 native keyboard backend，本阶段不提前复制一套快捷键规则。
 
-- UU 控制端识别；
-- 平台 / 显式键盘语义映射；
-- 本地状态输出；
-- 自己的打包、安装和回归。
+## 2.6 UI
 
-### Local_Compute_Infrastructure
+沿用现有界面，不新建独立的大型键盘页面。
 
-负责：
+远程状态区至少能看到：
 
-- 读取 UUFlow 状态合同；
-- windows / mac / off 三态；
-- Karabiner 的 uu_remote_active、fallback 与切换顺序；
-- Mac mini 机器级安装、回滚和验证记录。
+```text
+THINKPAD-E16 · 远程中
+正在看「ThinkPad」
+键盘：Windows
+```
 
-迁移顺序必须是：
+证据暂时丢失时显示：
 
-1. 先部署 UUFlow 状态 producer；
-2. 在 ThinkPad 当前真实会话证明 windows；
-3. 在 Neo 真实会话证明 mac；
-4. Local Compute 候选读取 UUFlow 状态；
-5. 离线与临时验证全部通过；
-6. 原子切换 Local consumer；
-7. ThinkPad 真人最小验证 Ctrl+A/C/V；
-8. Neo 路径确认不会套 Windows 语义；
-9. 再退役旧 binary reader。
+```text
+键盘：Windows · 自动识别暂不可用
+```
 
-任一时刻至少保留一条健康识别链。
+控制端规则中显示并允许编辑每台设备保存的：
 
-## 步骤 5：退役旧 UU 二进制 reader
+```text
+Windows / Mac / 不接管
+```
 
-只有新链路真实生产通过后，才从 active runtime 删除：
+当前会话提供轻量的：
 
-- UUReadState.swift
-- uu-read-state
-- 固定二进制 offset
-- UU executable 常量读取
-- plist 解密
-- Cache.db / 私有平台查询链中只服务于旧平台识别的活动代码
-- 对应构建与部署逻辑
+```text
+自动 / Windows / Mac / 不接管
+```
 
-历史报告保留，明确标注为 retired implementation。
+菜单栏只展示当前结果，不堆配置控件。
 
-完成后，UU 普通升级不应再因为二进制位置变化单独导致 Ctrl 整族失效。
+## 2.7 实施顺序
+
+1. 给 `ControllerBinding` 增加向后兼容的 `keyboardMode`。
+2. 增加当前会话键盘状态、沿用语义和人工 override。
+3. 在现有 AX 控制端读取基础上补平台读取；平台只用于新设备默认值，已绑定设备优先使用 binding。
+4. 实现本地状态文件、5 秒心跳和 UI，但 Local Compute 暂时继续 Manual Keeper。
+5. 用 ThinkPad 验证 `windows`，Neo 验证 `mac`，手机/iPad 验证 `off`。
+6. Local Compute helper 改为消费 UUFlow 状态文件，继续调用原 `session.py`。
+7. 验证控制端证据暂时丢失时保持模式；明确换控制端时重新判断；`.ended` 后 `off`；UUFlow 心跳超过 20 秒后 `off`。
+8. ThinkPad 真人验收 `Ctrl+A/C/V`，Neo 验收 Mac 语义。
+9. 确认 Manual Keeper CLI 只作为故障保底，不再承担日常模式选择。
+10. 再改变 UU executable 版本、SHA 或内部布局，证明键盘状态完全不受影响。
 
 ## Phase 2 完成标准
 
-- 用户可见产品名全部为 UUFlow；
-- 上游运行时更新入口完全退出产品；
-- UUFlow 是唯一控制端状态源；
-- ThinkPad → windows；
-- Neo → mac；
-- 手机/平板/未知/过期 → off；
-- Local Compute 只消费 UUFlow 状态；
-- 旧 binary reader 已从 active runtime 退役；
-- ThinkPad Ctrl+A/C/V 真人通过；
-- Phase 1 屏幕路由和 Dell 恢复没有回归。
+- UUFlow 是当前远程会话和控制端键盘语义的唯一自动状态源；
+- 已绑定设备按精确名称稳定得到 `windows / mac / off`；
+- 新设备无法可靠分类时安全进入 `off` 并可由用户选择一次；
+- 同一会话的短时 AX/界面读取失败不会清掉已经确认的键盘模式；
+- 明确换到另一台控制端时不会错误继承上一台设备的模式；
+- 15 秒重连窗口保持模式，`RemoteSession.ended` 清空模式与人工 override；
+- 本地状态 5 秒心跳、20 秒失效合同通过；
+- Local Compute 只消费 UUFlow 状态并继续使用现有 `session.py` / Karabiner backend；
+- 没有 Karabiner 的 Mac 仍可正常安装和使用全部非键盘增强能力；
+- ThinkPad `Ctrl+A/C/V` 真人通过，Neo 的 Mac 语义通过；
+- Phase 1 屏幕路由、Neo 临时主屏和 Dell 恢复零回归；
+- UU executable 版本、SHA、binary offset、plist、Cache.db 和私有 API 均不再参与键盘模式判断。
 
 ---
 
@@ -503,14 +515,12 @@ Local Compute 不再复制 UUFlow 的控制端识别实现。
 
 ## 当前实施顺序
 
-1. **整合并冻结 Phase 1 当前本地实现**，确保全部真实验证提交进入主线。
-2. **Phase 2 / 产品化**：用户可见名称统一为 UUFlow。
-3. **Phase 2 / 更新收口**：移除上游 Snug 运行时更新检查和更新 UI。
-4. **Phase 2 / 状态源统一**：UUFlow 输出控制端键盘语义状态。
-5. **Phase 2 / 双仓迁移**：Local Compute 影子消费 → 真实验证 → 切生产 → 删除旧 binary reader。
-6. **Phase 3**：MacBook Neo LOCAL / REMOTE + Alt+Tab。
-7. **Phase 4**：Windows LOCAL / REMOTE。
-8. **Phase 5**：MacBook Neo 触控板远端手势。
-9. **Phase 6**：Windows 触控板与后续增强。
+当前真正剩余的主线按以下顺序推进：
 
-每一阶段通过自己的真实验收后再进入下一阶段；不为了“顺手”把未来阶段提前塞进当前实现。
+1. **Phase 2：UUFlow 自动键盘状态源**——把已完成的 Manual Keeper 从日常手动切换升级为按控制端自动选择 `windows / mac / off`。
+2. **Phase 3：macOS Controller LOCAL / REMOTE**——先解决 Neo / Mac 控制端的本机与远端快捷键归属，首个技术门槛是 Alt+Tab。
+3. **Phase 4：Windows Controller LOCAL / REMOTE**——把同一套行为模型带到 ThinkPad / Legion。
+4. **Phase 5：macOS 触控板远端手势**——键盘 Controller 稳定后再做。
+5. **Phase 6：Windows 触控板与后续增强**——只有前一阶段证明有实际价值再推进。
+
+Phase 1、产品改名和上游运行时更新收口已经完成，不再列入待办。每一阶段通过自己的真实验收后再进入下一阶段；不为了“顺手”提前实现后续阶段。

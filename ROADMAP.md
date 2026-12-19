@@ -12,12 +12,13 @@ UUFlow 是基于 [zephyr4123/snug](https://github.com/zephyr4123/snug) 继续发
 
 | 使用场景 | 接下来做什么 | 进度 |
 | --- | --- | --- |
+| **[自动切换键盘模式](#keyboard-mode)** | 换电脑控制 Mac 时自动选择 Windows、Mac 或关闭增强，日常操作全程免开终端 | **最高优先级 · Phase 2 待实现** |
+| [Windows 远控切输入法](#windows-caps) | 在远端模式下点按 Caps Lock 切换被控 Mac 的输入源 | Phase 4 首批验证 |
 | [手机和平板](#touch-workspace) | 先解决连接后久等、切换回弹、底部遮挡，再做任务栏直切和多窗口恢复 | 6 项待办，可独立推进 |
-| [电脑控制 Mac](#keyboard-mode) | 被控 Mac 根据当前设备自动选 Windows、Mac 或关闭键盘增强 | Phase 2 待实现 |
 | [快捷键作用在哪台电脑](#shortcut-routing) | 单击 Control 切换本机和远端，先用 Neo 验证 Alt+Tab，再做 Windows | Phase 3–4 待实现 |
 | [触控板手势](#trackpad) | 先验证 Mac 能否让一次手势只在目标端生效，再评估 Windows | Phase 5–6 待验证 |
 
-手机和平板只需安装 UU远程。电脑连接时直接使用 macOS 桌面。规划中，屏幕适配、键盘模式和快捷键去向分别设置，例如电脑可以沿用原屏幕，同时使用 Windows 键盘模式。
+手机和平板日常远控只需安装 UU远程。[安卓直达应用](#android-app)是可选探索。电脑连接时直接使用 macOS 桌面。规划中，屏幕适配、键盘模式和快捷键去向分别设置，例如电脑可以沿用原屏幕，同时使用 Windows 键盘模式。
 
 ---
 
@@ -211,12 +212,19 @@ Phase 1 的产品行为、真实设备验收、自动回归和文档已经一致
 - **电脑直接进桌面。** ThinkPad 和 Neo 继续只做显示适配，连接、切应用和重连时都保持原生桌面，触屏首页与任务栏仅用于触屏工作区。保留 Neo 临时主屏、断开后先恢复 Dell 再撤屏、Legion 旁路。
 - **按设备选择体验。** 公开前评估让用户在控制端规则里为带键盘的 iPad、二合一电脑选择触屏工作区或普通桌面。个人设备名和分辨率仅作回归样例。新设备在完成绑定前继续默认旁路，普通 Mac 单装 UUFlow 即可使用显示和触控功能。
 
+<a id="android-app"></a>
+## 待验证想法 · 从安卓桌面直达 Mac 应用
+
+以 Gemini 为例，点一加 12 上的专用图标，经 UU 连接已绑定的 Mac mini，直接进入竖屏 Gemini 窗口。普通 UU 入口继续使用原来的横屏工作区。
+
+先验证两件事。用 [UU 官方 Android 接入协议](https://github.com/uuyc-team/uuremote-integration-guide)验证绑定和全屏直连。在真机上试用竖屏显示、触控坐标、中文输入、换行、复制和传图。官方发起远控的参数只指定设备、窗口模式和回调，Mac 仅凭同一个手机名称也无法区分两个入口。体验通过后再评估如何把一次应用选择准确传给对应会话。应用选择缺失、过期或设备不符时按普通连接处理。
+
 ---
 
 <a id="keyboard-mode"></a>
 # Phase 2：UUFlow 自动键盘状态源
 
-**状态：TODO。前置条件已完成。**
+**当前最高优先级，待实现。** 日常连接、换机和结束远控都由 UUFlow 自动处理。识别异常时，用户在「屏幕」页点选本次会话的模式即可恢复。
 
 2026-12-13，Local Compute 已完成 Manual Keeper 第一阶段：Mac mini 当前由用户明确选择 `windows / mac / off`，现有 `session.py` 与 Karabiner 规则继续负责执行；旧 `UUReadState.swift`、UU executable offset、plist、Cache.db 和私有设备 API reader 已退出 active runtime。Phase 2 不再恢复或替代这条旧 reader，而是在 Manual Keeper 之上增加 UUFlow 自动状态源。
 
@@ -397,6 +405,8 @@ Windows / Mac / 不接管
 
 ## Phase 2 完成标准
 
+首要验收是全程无需打开 iTerm2。用 ThinkPad 连接后直接使用 Windows 快捷键，换 Neo 后直接使用 Mac 快捷键，再换回 ThinkPad，最后结束会话并确认增强关闭。另测识别暂失时用鼠标在「屏幕」页切换模式、恢复自动，以及下次新会话默认自动。命令行工具 `uu-keyboard` 仅保留为应急入口。
+
 - UUFlow 是当前远程会话和控制端键盘语义的唯一自动状态源；
 - 已绑定设备按精确名称稳定得到 `windows / mac / off`；
 - 新设备无法可靠分类时安全进入 `off` 并可由用户选择一次；
@@ -498,7 +508,15 @@ Phase 3 稳定后，把同一行为模型带到 ThinkPad / Legion。
 
 复用 Phase 3 的模式语义、动作意图、状态提示和恢复规则。Windows 底层按自己的稳定机制实现，不为了跨平台统一代码引入重量级框架。
 
-第一批用户意图与 macOS Controller 对齐：应用切换、Space 切换和区域截图。实际验证前不假设 Alt、Win、Ctrl 到远端 macOS 修饰键的最终组合；Windows 的物理组合可以不同，但 REMOTE 到达远端后必须完成同一动作意图。
+除下方的输入源切换外，第一批动作还包括应用切换、Space 切换和区域截图。实际验证前不假设 Alt、Win、Ctrl 到远端 macOS 修饰键的最终组合；Windows 的物理组合可以不同，但 REMOTE 到达远端后必须完成同一动作意图。
+
+<a id="windows-caps"></a>
+## Windows 首批验证 · 用 Caps Lock 切换远端输入源
+
+Mac mini 实体键盘能用 Caps Lock 切换输入源。此前 ThinkPad 经 UU 远控时，Mac mini 端未收到可用于切换的 Caps Lock 事件。Phase 2 决定如何解释已收到的按键，这里由 Windows 控制端处理“切换远端输入源”这个动作。保留 Mac 本机的 ABC、中文输入法和实体键盘设置。
+
+- [ ] 先用 ThinkPad 验证。UU 在前台且处于 REMOTE 时，点按一次 Caps Lock 让 Mac mini 切换一次输入源，再按一次能从 ABC 切回原中文输入法。检查按键长按和自动重复时是否发生多次切换。
+- [ ] 验收时确认 Windows 本机大小写状态保持原值。回到 LOCAL、切出 UU 或断开连接后，Caps Lock 恢复 Windows 原有行为。单击 Control 仍负责切换本机与远端，普通 Ctrl 组合和 Mac mini 实体键盘行为保持原样。
 
 ---
 
@@ -569,7 +587,7 @@ Local Compute 不再复制 UUFlow 的控制端识别实现。
 
 1. **Phase 2：UUFlow 自动键盘状态源**——把已完成的 Manual Keeper 从日常手动切换升级为按控制端自动选择 `windows / mac / off`。
 2. **Phase 3：macOS Controller LOCAL / REMOTE**——先解决 Neo / Mac 控制端的本机与远端快捷键归属，首个技术门槛是 Alt+Tab。
-3. **Phase 4：Windows Controller LOCAL / REMOTE**——把同一套行为模型带到 ThinkPad / Legion。
+3. **Phase 4：Windows Controller LOCAL / REMOTE**——在 ThinkPad / Legion 上验证远端输入源切换、应用切换、Space 和截图。
 4. **Phase 5：macOS 触控板远端手势**——键盘 Controller 稳定后再做。
 5. **Phase 6：Windows 触控板与后续增强**——只有前一阶段证明有实际价值再推进。
 

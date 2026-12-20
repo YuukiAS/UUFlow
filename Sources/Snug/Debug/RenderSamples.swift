@@ -68,17 +68,87 @@ enum RenderSamples {
         s.connection = .connected
         s.remoteName = Remotes.all.first?.identity.displayName
         s.controllers = ["iPhone 17 Pro Max"]
-        s.config.bindController("iPhone 17 Pro Max", to: .phone)
+        s.config.controllerBindings = [ControllerBinding(name: "iPhone 17 Pro Max", screen: .phone, keyboardMode: .off)]
         var desk = Desk.State()
         desk.screen = .ready(DisplayID(20))
         s.desks.desks[.phone] = desk
         s.streamedDisplay = 20
+        s.keyboard.observe(active: true, names: s.controllers, bindings: s.config.controllerBindings)
     }
 
     // MARK: 设置
 
     private static var settings: [RenderSample] {
         [
+            RenderSample(name: "settings-keyboard-editor") {
+                let s = sampleState()
+                connected(s)
+                return AnyView(RuleEditor(rule: s.config.controllerBindings[0], state: s, intents: stub))
+            },
+            RenderSample(name: "settings-keyboard-large", dark: true) {
+                let s = sampleState()
+                connected(s)
+                s.keyboardService = .unavailable
+                return AnyView(ScreensPage(state: s, intents: stub, navigation: stub).environment(\.dynamicTypeSize, .accessibility2))
+            },
+            page("settings-keyboard-held") { s in
+                connected(s)
+                s.controllers = []
+                s.streamedDisplay = 31
+                s.desks = DeskSet.State()
+                s.config.controllerBindings = [
+                    ControllerBinding(name: "青岚笔记本", screen: computerID, keyboardMode: .windows),
+                    ControllerBinding(name: "MacBook 南岸", screen: computerID, mainDuringSession: true, keyboardMode: .mac),
+                    ControllerBinding(name: "岩台工作站", screen: nil, keyboardMode: .windows),
+                    ControllerBinding(name: "晴空平板", screen: tabletID, keyboardMode: .off)
+                ]
+                s.keyboard.observe(active: true, names: ["青岚笔记本"], platform: .windows, bindings: [])
+                s.keyboard.observe(active: true, names: [], bindings: [])
+                s.keyboardService = .disconnected
+            },
+            page("settings-keyboard-platform") { s in
+                connected(s)
+                s.controllers = ["青岚笔记本"]
+                s.config.controllerBindings = []
+                s.desks = DeskSet.State()
+                s.streamedDisplay = 31
+                s.keyboard.observe(active: true, names: s.controllers, platform: .windows, bindings: [])
+                s.keyboard.observe(active: true, names: s.controllers, bindings: [])
+                s.keyboardService = .applied
+            },
+            page("settings-keyboard-off", dark: true) { s in
+                connected(s)
+                s.keyboard.select(.off)
+                s.keyboardService = .applied
+            },
+            page("settings-keyboard-failure") { s in
+                connected(s)
+                s.controllers = ["MacBook 南岸 2026 远程设备长名称测试 Alpha Beta Gamma"]
+                s.desks = DeskSet.State()
+                s.streamedDisplay = 31
+                s.config.bindController(s.controllers[0], to: computerID)
+                s.keyboard.observe(active: true, names: s.controllers, platform: .mac, bindings: [])
+                s.keyboardService = .unavailable
+            },
+            page("settings-keyboard-unknown", dark: true) { s in
+                connected(s)
+                s.desks = DeskSet.State()
+                s.streamedDisplay = 31
+                s.config.controllerBindings = []
+                s.keyboard.observe(active: true, names: s.controllers, bindings: [])
+            },
+            page("settings-keyboard-permission") { s in
+                connected(s)
+                s.accessibilityTrusted = false
+                s.desks = DeskSet.State()
+                s.streamedDisplay = nil
+                s.controllers = []
+                s.keyboard.observe(active: true, names: [], bindings: s.config.controllerBindings)
+            },
+            page("settings-keyboard-gestures") { s in
+                connected(s)
+                s.gesturesFailed = true
+            },
             page("settings-screens-idle") { _ in },
             page("settings-screens-remote") { s in connected(s) },
             page("settings-screens-remote-dark", dark: true) { s in
@@ -134,7 +204,11 @@ enum RenderSamples {
             menuSample("menu-status-remote-dark", dark: true) { connected($0) },
             menuSample("menu-status-idle") { _ in },
             menuSample("menu-status-reconnecting") { s in
+                connected(s)
+                s.controllers = []
+                s.keyboard.observe(active: true, names: [], bindings: s.config.controllerBindings)
                 s.connection = .reconnecting
+                s.streamedDisplay = nil
                 s.remoteName = Remotes.all.first?.identity.displayName
             },
             menuSample("menu-status-trouble") { s in s.accessibilityTrusted = false },
@@ -145,7 +219,7 @@ enum RenderSamples {
         RenderSample(name: name, dark: dark) {
             let s = sampleState()
             configure(s)
-            return AnyView(MenuStatusView(text: StatusText(s), status: s.status).frame(width: MacTokens.Size.menuWidth).padding(.vertical, 6))
+            return AnyView(MenuStatusView(state: s).padding(.vertical, 6))
         }
     }
 
@@ -335,10 +409,6 @@ enum RenderSamples {
         rect.fill()
         NSColor(white: 0.92, alpha: 1).setFill()
         NSRect(x: 0, y: 0, width: rect.width, height: 112).fill()
-        for (i, color) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
-            color.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 40 + CGFloat(i) * 56, y: 38, width: 36, height: 36)).fill()
-        }
         NSColor(white: 0.8, alpha: 1).setFill()
         for row in 0..<14 {
             let width = rect.width - 160 - CGFloat(row % 3) * 180

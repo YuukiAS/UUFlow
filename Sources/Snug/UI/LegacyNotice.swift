@@ -15,7 +15,7 @@ struct LegacyNoticeView: View {
                     Text("旧版「UU远程伴侣」运行中").font(.title3.bold())
                     Text("与 UUFlow 同时运行将相互干扰")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("退出后自动还原 · 可从「应用程序」移除")
+                    Text("退出后自动还原　可从「应用程序」移除")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

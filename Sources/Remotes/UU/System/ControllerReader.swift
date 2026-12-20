@@ -12,9 +12,17 @@ final class ControllerReader {
     /// 一次读取超过这么久就不可信（UU 卡住时 AX 每次调用最多等 1 秒，一棵树要调很多次）
     nonisolated static let maxReadDuration: TimeInterval = 2
 
+    struct Snapshot: Sendable {
+        var table = ControllerTable.unreadable
+        var platform: KeyboardMode?
+        var fresh = true
+        var completed: TimeInterval = 0
+    }
+
     private struct Box: Sendable {
         var inFlightSince: TimeInterval?
-        var latest = ControllerTable.unreadable
+        var latest = Snapshot()
+        var pid: pid_t?
         var generation = 0
     }
 
@@ -22,19 +30,24 @@ final class ControllerReader {
     private let box = OSAllocatedUnfairLock(initialState: Box())
 
     /// 每拍调用：返回此刻可信的控制端表格，没有读取在跑就发起下一次
-    func poll() -> ControllerTable {
+    func poll() -> Snapshot {
         guard AX.isTrusted, let pid = UURemoteApp.pid() else {
             reset()
-            return .unreadable
+            return Snapshot()
         }
         let now = Self.uptime()
-        let (current, start, generation) = box.withLock { b -> (ControllerTable, Bool, Int) in
+        let (current, start, generation) = box.withLock { b -> (Snapshot, Bool, Int) in
+            if b.pid != pid {
+                b = Box(pid: pid, generation: b.generation + 1)
+            }
+            let latest = now - b.latest.completed <= Self.maxReadDuration ? b.latest : Snapshot()
+            b.latest.fresh = false
             if let since = b.inFlightSince {
                 // 读取卡住超过上限：手上的结果已经说明不了现在
-                return (now - since > Self.maxReadDuration ? .unreadable : b.latest, false, b.generation)
+                return (now - since > Self.maxReadDuration ? Snapshot() : latest, false, b.generation)
             }
             b.inFlightSince = now
-            return (b.latest, true, b.generation)
+            return (latest, true, b.generation)
         }
         if start { read(pid: pid, generation: generation) }
         return current
@@ -51,6 +64,8 @@ final class ControllerReader {
                 Log.warn(String(format: "读 UU 控制端表格用了 %.1fs，结果丢弃", took))
             }
             let table = tooSlow ? .unreadable : windows.map(ControllerTable.init(windows:)) ?? .unreadable
+            let snapshot = Snapshot(table: table, platform: tooSlow ? nil : windows.flatMap(ControllerTable.platform(in:)),
+                                    completed: started + took)
             if !tooSlow, let windows, ControllerTable.shouldRevealLocalPage(windows: windows),
                UUAccessibility.revealLocalControllerPage(pid: pid) {
                 Log.info("UU 本机被控详情收着，已在后台展开控制端表格")
@@ -58,7 +73,7 @@ final class ControllerReader {
             box.withLock { b in
                 guard b.generation == generation else { return }
                 b.inFlightSince = nil
-                b.latest = table
+                b.latest = snapshot
             }
         }
     }
@@ -68,7 +83,7 @@ final class ControllerReader {
         box.withLock { b in
             b.generation += 1
             b.inFlightSince = nil
-            b.latest = .unreadable
+            b.latest = Snapshot()
         }
     }
 

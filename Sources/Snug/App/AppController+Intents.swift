@@ -15,7 +15,7 @@ extension AppController: AppIntents {
         let name = name.trimmingCharacters(in: .whitespaces)
         var added: ScreenConfig?
         // 最后起成什么名字记在下面「新屏」那一行
-        guard changeConfig("加屏：\(orientation.title) · \(device.title)", {
+        guard changeConfig("加屏：\(orientation.title)　\(device.title)", {
             added = $0.addScreen(orientation: orientation, device: device, name: name.isEmpty ? nil : name)
         }), let added else {
             // 满了 AppConfig 不加（配置没变）；写盘失败 changeConfig 已经记过
@@ -31,10 +31,20 @@ extension AppController: AppIntents {
         applyPlan()
     }
 
-    func bindController(_ name: String, to screen: ScreenID?) {
-        let target = screen.flatMap { state.screen($0)?.name } ?? "旁路"
-        guard changeConfig("控制端「\(name)」→ \(target)", { $0.bindController(name, to: screen) }) else { return }
+    func saveRule(_ binding: ControllerBinding) -> Bool {
+        guard !binding.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard binding.screen.map({ state.screen($0) != nil }) ?? true else { return false }
+        if store.config.binding(for: binding.name) == binding { return true }
+        guard changeConfig("保存控制端规则", { config in
+            if let i = config.controllerBindings.firstIndex(where: { $0.name == binding.name }) {
+                config.controllerBindings[i] = binding
+            } else {
+                config.controllerBindings.append(binding)
+            }
+        }) else { return false }
+        refreshKeyboard()
         applyPlan()
+        return true
     }
 
     func setScreenDevice(_ id: ScreenID, _ device: DeviceChoice) {

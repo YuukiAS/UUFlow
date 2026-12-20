@@ -36,7 +36,7 @@ struct SettingLabel: View {
                 if let detail, warning {
                     Label(detail, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(MacTokens.Color.warning)
                 } else if let detail {
-                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                    Text(detail).font(.callout).foregroundStyle(.primary.opacity(0.80))
                 }
             }
         }
@@ -80,10 +80,10 @@ struct PermissionStatus: View {
         if granted {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).imageScale(.small)
-                Text("已授权").foregroundStyle(.secondary)
+                Text("已授权").foregroundStyle(.primary.opacity(0.80))
             }
         } else {
-            Text("未授权").foregroundStyle(.secondary)
+            Text("未授权").foregroundStyle(.primary.opacity(0.80))
         }
     }
 }

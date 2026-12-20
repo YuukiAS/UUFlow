@@ -4,7 +4,7 @@ UUFlow is a macOS display companion for UU Remote. It identifies the active cont
 
 > UUFlow is not official UU Remote software. There is currently no public UUFlow binary release; build and install it from source.
 
-[中文](README.md) · [日本語](README.ja.md) · [Development](docs/development.md) · [How it works](docs/how-it-works.md)
+[中文](README.md)　[日本語](README.ja.md)　[Development](docs/development.md)　[How it works](docs/how-it-works.md)
 
 ## Current capabilities
 
@@ -19,7 +19,7 @@ Phase 1 is complete and frozen:
 - Phone and tablet displays retain touch behavior and the App Library; computer displays behave like ordinary desktops.
 - Session teardown restores the original physical main display before removing the Neo display and preserves physical resolution, HiDPI, and refresh rate.
 
-Keyboard mode, LOCAL / REMOTE, Alt+Tab routing, and trackpad work are not implemented yet.
+Open Screens to check the controller, display and keyboard mode. A temporary choice lasts for this session. Key remapping requires a separate helper. Controller shortcut routing and trackpad support are pending.
 
 ## Install from source
 

@@ -28,6 +28,8 @@ final class AppController: Sendable {
     /// 登记的远控适配器，按登记顺序（两家同时报在场时归第一家）
     private let remotes = Remotes.all.map { $0.adapter.init() }
     private var session = RemoteSession()
+    private var keyboard = SessionKeyboard()
+    private var keyboardOutput: KeyboardOutput
     private let touch: TouchTap
     private var watcher: DisplayWatcher?
     private var tickTimer: Timer?
@@ -42,6 +44,7 @@ final class AppController: Sendable {
 
     init(paths: SnugPaths, preview: Bool = false) {
         self.preview = preview
+        keyboardOutput = KeyboardOutput(paths: paths)
         store = ConfigStore(url: paths.config)
         let devices = Self.loadDevices()
         let helper = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
@@ -125,6 +128,7 @@ final class AppController: Sendable {
     func stopMonitoring() {
         tickTimer?.invalidate()
         tickTimer = nil
+        if !preview { _ = keyboardOutput.update(SessionKeyboard(), now: Date()) }
         watcher?.stop()
         remotes.forEach { $0.stop() }
     }
@@ -160,11 +164,24 @@ final class AppController: Sendable {
             // 开始时前后要的屏一样，上一次在手机上退出的屏会带进这一次。同一拍里先「不要」再「要」不会撤屏重建（DeskSet 排队时读的是最新结论）
             desks.setWishes([])
         }
+        refreshKeyboard(transitions)
         applyPlan()
         desks.setRemote(session.inEpisode)
         state.update(\.connection, session.isConnected ? .connected : (session.inEpisode ? .reconnecting : .idle))
         state.update(\.controllers, session.observedControllers)
         state.update(\.remoteName, session.owner?.displayName)
+    }
+
+    func selectKeyboard(_ mode: KeyboardMode?) {
+        keyboard.select(mode)
+        refreshKeyboard()
+    }
+
+    func refreshKeyboard(_ changes: [SessionTransition] = []) {
+        guard !preview else { return }
+        keyboard.update(session, changes: changes, bindings: store.config.controllerBindings)
+        state.update(\.keyboard, keyboard)
+        state.update(\.keyboardService, keyboardOutput.update(keyboard, now: Date()))
     }
 
     /// 断开后远控不再动指针，而 Snug 的屏要等重连窗口才撤。这十几秒里指针若停在 Snug 的屏上，
@@ -198,7 +215,7 @@ final class AppController: Sendable {
             lastPlanSummary = summary
             Log.info("屏幕策略：控制端 \(names) → \(result)")
         }
-        desks.setWishes(wishes)
+        desks.setWishes(wishes, preservingDismissals: session.inEpisode && controllers.count != 1)
     }
 
     /// 权限是用户在系统设置里给的，随时会变：刚给上时把上次没放回去的窗口放回去

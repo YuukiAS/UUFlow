@@ -145,7 +145,7 @@ struct LibraryView: View {
     private func locationText(_ window: WindowInfo, _ spot: WindowSpot, here: Bool, hiddenFullScreen: Bool) -> String {
         if here { return "在这块屏" }
         if window.minimized { return "已最小化" }
-        if hiddenFullScreen { return "在这块屏 · 全屏" }
+        if hiddenFullScreen { return "在这块屏　全屏" }
         guard case .shown(let display) = spot else { return "不在当前桌面" }
         if let name = state.screenID(on: display).flatMap({ state.screen($0)?.name }) { return "在「\(name)」" }
         return CGDisplayIsBuiltin(display) != 0 ? "在内建屏" : "在「\(Screens.name(of: display))」"
@@ -163,7 +163,7 @@ struct LibraryView: View {
                             VStack(spacing: MacTokens.Space.xs) {
                                 Image(nsImage: catalog.icon(for: app)).resizable().frame(width: MacTokens.Size.libraryGridIcon, height: MacTokens.Size.libraryGridIcon)
                                 Text(app.name).font(.callout).lineLimit(1)
-                                Circle().fill(.secondary).frame(width: 4, height: 4).opacity(catalog.running(app) == nil ? 0 : 1)
+                                Text(catalog.running(app) == nil ? " " : KeyboardText.running).font(.caption)
                             }
                             .frame(maxWidth: MacTokens.Size.libraryGridItem)
                             .contentShape(Rectangle())

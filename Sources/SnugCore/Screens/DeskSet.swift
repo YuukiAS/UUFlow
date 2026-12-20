@@ -92,8 +92,9 @@ public final class DeskSet {
 
     /// 此刻要哪些屏（ScreenPlan 的结论）。变了才动：新的建出来，不要的先放回窗口再撤，型号变了的在线换比例。
     /// 不再要的屏不再算在手机上退出过：下次要时照常加
-    public func setWishes(_ incoming: [ScreenWish]) {
-        state.dismissed.formIntersection(Set(incoming.map(\.id)))
+    public func setWishes(_ incoming: [ScreenWish], preservingDismissals: Bool = false) {
+        // 临时旁路仍撤屏，但同一次远程里用户的退出意图不随 AX 空读消失。
+        if !preservingDismissals { state.dismissed.formIntersection(Set(incoming.map(\.id))) }
         let next = incoming.filter { !state.dismissed.contains($0.id) }
         guard next != wishes else { return }
         let previous = wishes

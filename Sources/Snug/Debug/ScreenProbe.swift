@@ -281,9 +281,9 @@ private final class ProbePatternView: NSView {
         }
         let mode = DisplayMode.current(probe.id)
         var info = [probe.screen.name,
-                    "\(Int(w)) × \(Int(h)) 点" + (mode.map { " · \($0.pixelWidth) × \($0.pixelHeight) 像素" } ?? ""),
-                    "#\(probe.id) · serial \(probe.screen.serial)",
-                    "线：离那条边多少点（黄线每 50）· 点任意处标出落点"]
+                    "\(Int(w)) × \(Int(h)) 点" + (mode.map { "　\($0.pixelWidth) × \($0.pixelHeight) 像素" } ?? ""),
+                    "#\(probe.id)　serial \(probe.screen.serial)",
+                    "线：离那条边多少点（黄线每 50）　点任意处标出落点"]
         if let last = taps.last { info.append(String(format: "上次落点 (%.0f, %.0f)", last.x, last.y)) }
         for (i, line) in info.enumerated() {
             text(line, at: CGPoint(x: w / 2 - 150, y: h / 2 - 50 + CGFloat(i) * 20), size: i == 0 ? 15 : 12)

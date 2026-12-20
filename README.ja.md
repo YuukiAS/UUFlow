@@ -4,7 +4,7 @@ UUFlow は UU远程 向けの macOS ディスプレイ補助ツールです。�
 
 > UUFlow は UU远程 の公式ソフトウェアではありません。現在、公開済みの UUFlow バイナリ Release はありません。ソースからビルドしてインストールしてください。
 
-[中文](README.md) · [English](README.en.md) · [開発](docs/development.md) · [仕組み](docs/how-it-works.md)
+[中文](README.md)　[English](README.en.md)　[開発](docs/development.md)　[仕組み](docs/how-it-works.md)
 
 ## 現在の機能
 
@@ -19,7 +19,7 @@ Phase 1 は完了し、凍結されています。
 - スマートフォンとタブレットではタッチ操作と App ライブラリを使い、コンピューター画面では通常のデスクトップ動作を保ちます。
 - 終了時は元の物理メインディスプレイを先に復元し、解像度、HiDPI、リフレッシュレートを保持します。
 
-keyboard mode、LOCAL / REMOTE、Alt+Tab、トラックパッド機能はまだ実装されていません。
+接続中は「屏幕」で操作端末、画面、キーボードモードを確認できます。一時的な設定は接続終了時に解除されます。キー変換には別途ヘルパーが必要です。ショートカットの転送とトラックパッドへの対応は準備中です。
 
 ## ソースからインストール
 
@@ -40,7 +40,7 @@ App は `/Applications/UUFlow.app` にインストールされます。現在の
 scripts/uuflow check             全ビルドとテスト
 scripts/uuflow app               build/UUFlow.app を作成
 scripts/uuflow install           /Applications/UUFlow.app へ安全に移行して起動
-scripts/uuflow dist              署名・公証済みのローカル DMG を作成
+scripts/uuflow dist              署名と公証済みのローカル DMG を作成
 scripts/uuflow remote-check uu   UU远程 互換性チェック
 ```
 

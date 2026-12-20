@@ -5,6 +5,18 @@ import Testing
 @Suite("一块屏的调度：在手机上退出这块屏")
 @MainActor
 struct DeskDismissTests {
+    @Test func dismissedThroughUncertainIdentity() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        rig.desk.dismissScreen()
+        await rig.set.idle()
+        rig.set.setWishes([], preservingDismissals: true)
+        rig.set.setWishes([rig.desk.wish])
+        await rig.set.idle()
+        #expect(rig.set.state.dismissed.contains(rig.desk.wish.id))
+        #expect(rig.set.state.desks.isEmpty)
+    }
+
     @Test("退出手机屏：窗口放回原位、字号缩回，再撤屏；这次远程不再加")
     func dismiss() async throws {
         let rig = try Rig()

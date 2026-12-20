@@ -1,0 +1,229 @@
+import Foundation
+import Testing
+@testable import SnugCore
+
+@Suite("键盘与屏幕独立，自动判断只看当前会话")
+struct KeyboardTests {
+    let rules = [ControllerBinding(name: "A", screen: nil, keyboardMode: .windows),
+                 ControllerBinding(name: "B", screen: nil, keyboardMode: .mac),
+                 ControllerBinding(name: "C", screen: nil, keyboardMode: .off)]
+
+    @Test func legacyAndExplicitOff() throws {
+        let data = Data(#"{"controllerBindings":[{"name":"A","screen":null},{"name":"B","keyboardMode":"off"},{"name":"C","keyboardMode":"invalid"}]}"#.utf8)
+        var config = try JSONDecoder().decode(AppConfig.self, from: data)
+        config.bindController("B", to: nil)
+        let copy = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+        #expect(copy.controllerBindings.map(\.keyboardMode) == [nil, .off, .off])
+        var k = SessionKeyboard()
+        k.observe(active: true, names: ["A"], platform: .windows, bindings: copy.controllerBindings)
+        #expect(k.mode == .windows)
+        k.observe(active: true, names: ["B"], platform: .windows, bindings: copy.controllerBindings)
+        #expect(k.mode == .off)
+    }
+
+    @Test func automatic() {
+        var k = SessionKeyboard()
+        func read(_ names: [String], _ platform: KeyboardMode? = nil) {
+            k.observe(active: true, names: names, platform: platform, bindings: rules)
+        }
+        read([])
+        #expect(k.mode == .off && !k.held)
+        read(["A","B"])
+        #expect(k.name == nil)
+        read(["A"], .mac)
+        #expect(k.mode == .windows && !k.held)
+        read([])
+        #expect(k.mode == .windows && k.held)
+        read(["B","A"])
+        #expect(k.mode == .windows && k.held)
+        read(["B","C"])
+        #expect(k.mode == .off && !k.held)
+        read([])
+        #expect(k.mode == .off)
+        read(["B"])
+        #expect(k.mode == .mac)
+        read(["a"])
+        #expect(k.mode == .off && k.unknown)
+        read(["new"], .mac)
+        #expect(k.mode == .mac)
+        read(["Windows laptop"])
+        #expect(k.mode == .off && k.unknown)
+        read(["C"], .mac)
+        #expect(k.mode == .off && !k.unknown)
+    }
+
+    @Test func overrideAndEnd() {
+        var k = SessionKeyboard()
+        k.observe(active: true, names: ["A"], bindings: rules)
+        k.select(.mac)
+        k.observe(active: true, names: [], bindings: rules)
+        #expect(k.mode == .mac && !k.held)
+        k.select(nil)
+        #expect(k.mode == .windows && k.held)
+        k.select(.off)
+        k.observe(active: true, names: ["B"], bindings: rules)
+        #expect(k.mode == .off)
+        k.select(nil)
+        #expect(k.mode == .mac)
+        k.select(.windows)
+        k.observe(active: false, names: ["A"], bindings: rules)
+        k.select(.mac)
+        #expect(k == SessionKeyboard())
+    }
+
+    @Test func atomicHeartbeatAndRetry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = dir.appendingPathComponent("state.json")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var k = SessionKeyboard()
+        var writer = KeyboardPublisher(url: file)
+        k.observe(active: true, names: ["A"], bindings: rules)
+        let t = Date(timeIntervalSince1970: 1800000000)
+        try Data().write(to: dir)
+        #expect(throws: (any Error).self) { try writer.publish(k, now: t) }
+        try FileManager.default.removeItem(at: dir)
+        #expect(try writer.publish(k, now: t))
+        #expect(try !writer.publish(k, now: t.addingTimeInterval(4.99)))
+        #expect(try writer.publish(k, now: t.addingTimeInterval(5)))
+        k.select(.mac)
+        #expect(try writer.publish(k, now: t.addingTimeInterval(6)))
+        let obj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(obj["effective_mode"] as? String == "mac")
+        #expect(obj["updated_at"] as? Double == 1800000006)
+        #expect(obj["schema_version"] as? Int == 1)
+        #expect(try writer.publish(SessionKeyboard(), now: t.addingTimeInterval(7)))
+        #expect(try !writer.publish(SessionKeyboard(), now: t.addingTimeInterval(30)))
+        let closed = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(closed["episode_active"] as? Bool == false && closed["effective_mode"] as? String == "off")
+        #expect(closed["controller_name"] is NSNull)
+    }
+
+    @Test func feedbackMustMatch() {
+        let now = Date(timeIntervalSince1970: 200)
+        func result(_ time: Double, _ changed: Double, _ ok: Bool = true) -> KeyboardService {
+            let report = Data("""
+            {"source":"uuflow","selection_updated_at":\(changed),"applied":\(ok),"mode":"mac","checked_at":\(time)}
+            """.utf8)
+            return KeyboardService.read(report, installed: true, mode: .mac, changedAt: 199, now: now)
+        }
+        #expect(result(200, 199) == .applied)
+        #expect(result(200, 189) != .applied)
+        #expect(result(180, 199) == .unavailable)
+        #expect(result(201, 199) == .unavailable)
+        #expect(result(200, 199, false) == .unavailable)
+        #expect(KeyboardService.read(nil, installed: false, mode: .off, changedAt: nil, now: now) == .missing)
+        let manual = Data(#"{"source":"manual_keeper","applied":true,"mode":"mac","checked_at":199}"#.utf8)
+        #expect(KeyboardService.read(manual, installed: true, mode: .mac, changedAt: 199, now: now) == .disconnected)
+    }
+
+    @Test func exactNames() throws {
+        var c = AppConfig()
+        c.bindController("A", to: .phone)
+        c.bindController(" A ", to: nil)
+        let copy = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(c))
+        #expect(copy.controllerBindings.map(\.name) == ["A", " A "])
+    }
+
+    @Test func cachedDoesNotConfirm() {
+        var k = SessionKeyboard()
+        var session = RemoteSession()
+        let now = Date()
+        let began = session.update([reading(present("A"))], now: now)
+        k.update(session, changes: began, bindings: rules)
+        var cached = present("A")
+        cached.controllersFresh = false
+        let changes = session.update([reading(cached)], now: now.addingTimeInterval(0.5))
+        k.update(session, changes: changes, bindings: rules)
+        #expect(!k.observed && k.held && session.observedControllers.isEmpty)
+        k.update(session, changes: [], bindings: [ControllerBinding(name: "A", screen: nil, keyboardMode: .off)])
+        #expect(k.mode == .off)
+    }
+
+    @Test func episodeAndFreshness() {
+        var k = SessionKeyboard()
+        var session = RemoteSession()
+        func tick(_ t: Double, _ observation: RemoteObservation) {
+            let changes = session.update([reading(observation)], now: Date(timeIntervalSince1970: t))
+            k.update(session, changes: changes, bindings: rules)
+        }
+        tick(1, present("A"))
+        tick(2, present())
+        #expect(session.controllers == ["A"] && session.observedControllers.isEmpty)
+        #expect(k.held && k.mode == .windows)
+        var cached = present("B")
+        cached.controllersFresh = false
+        tick(3, cached)
+        #expect(k.mode == .windows && k.held)
+        k.select(.mac)
+        tick(5, absent)
+        tick(20, absent)
+        #expect(k.selection == .mac && session.inEpisode)
+        tick(20.1, present("A"))
+        #expect(k.selection == nil && k.mode == .windows)
+        k.select(.off)
+        tick(22, absent)
+        tick(30, present("A"))
+        #expect(k.selection == .off)
+        tick(32, absent)
+        let end = session.endNow()
+        k.update(session, changes: [end].compactMap { $0 }, bindings: rules)
+        #expect(k == SessionKeyboard())
+    }
+
+    @Test func changingRuleWhileCacheHeld() {
+        var k = SessionKeyboard()
+        k.observe(active: true, names: ["A"], platform: .mac, bindings: [])
+        k.observe(active: true, names: [], bindings: rules)
+        #expect(k.mode == .windows)
+        k.observe(active: true, names: [], bindings: [])
+        #expect(k.mode == .mac && k.held)
+        k.observe(active: true, names: ["A"], bindings: [])
+        #expect(k.mode == .mac && k.held)
+        k.observe(active: true, names: ["X"], bindings: [])
+        #expect(k.unknown)
+    }
+
+    @Test func requestSurvivesFreshnessOnly() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var k = SessionKeyboard()
+        var writer = KeyboardPublisher(url: url)
+        for (i, name) in ["A", "", "A", "B", "", "B"].enumerated() {
+            k.observe(active: i != 4, names: name.isEmpty ? [] : [name], platform: .windows, bindings: [])
+            let t = 101 + Double(i)
+            #expect(try writer.publish(k, now: Date(timeIntervalSince1970: t)))
+            #expect(writer.changedAt == (i < 3 ? 101 : t))
+        }
+    }
+
+    @Test func handoffSamples() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("keyboard.json")
+        var writer = KeyboardPublisher(url: file)
+        var k = SessionKeyboard()
+        let cases: [(String, [String], KeyboardMode, Bool)] = [
+            ("windows", ["A"], .windows, false), ("held", [], .windows, true),
+            ("mac", ["B"], .mac, false), ("return", ["A"], .windows, false),
+            ("mobile", ["C"], .off, false), ("ended", [], .off, false)
+        ]
+        var samples: [Data] = []
+        for (i, row) in cases.enumerated() {
+            k.observe(active: row.0 != "ended", names: row.1, bindings: rules)
+            #expect(k.mode == row.2 && k.held == row.3)
+            try writer.publish(k, now: Date(timeIntervalSince1970: 1800000000 + Double(i)))
+            let data = try Data(contentsOf: file)
+            let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(obj["effective_mode"] as? String == row.2.rawValue)
+            #expect(obj["held"] as? Bool == row.3)
+            #expect(obj["episode_active"] as? Bool == (row.0 != "ended"))
+            samples.append(data)
+        }
+        if let target = ProcessInfo.processInfo.environment["KEYBOARD_SAMPLE_DIR"] {
+            let folder = URL(fileURLWithPath: target, isDirectory: true)
+            for (row, data) in zip(cases, samples) {
+                try data.write(to: folder.appendingPathComponent(row.0 + ".json"), options: .withoutOverwriting)
+            }
+        }
+    }
+}

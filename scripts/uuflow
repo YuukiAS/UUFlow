@@ -131,7 +131,7 @@ build_app() {
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp "$bin/Snug" "$APP/Contents/MacOS/UUFlow"
   cp -R "$bin/PermissionFlow_PermissionFlow.bundle" "$APP/Contents/Resources/"
-  cp Assets/AppIcon/AppIcon.icns "$APP/Contents/Resources/"
+  cp Assets/AppIcon/AppIcon.icns Assets/AppIcon/I1-light.svg "$APP/Contents/Resources/"
   cp Assets/device-models.json "$APP/Contents/Resources/"
   write_info_plist "$version" > "$APP/Contents/Info.plist"
   step "签名：$(describe_identity)"

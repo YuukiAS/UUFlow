@@ -330,7 +330,7 @@ struct TouchHomeView: View {
         return Button {
             if let running { selected = running.pid } else { intents.open(app) }
         } label: {
-            sideLabel(icon: catalog.icon(for: app), title: app.name, subtitle: running.map { "运行中 · \($0.windowSummary)" },
+            sideLabel(icon: catalog.icon(for: app), title: app.name, subtitle: running.map { "运行中　\($0.windowSummary)" },
                       chosen: running != nil && shown?.pid == running?.pid)
         }
         .buttonStyle(PressableStyle())
@@ -484,10 +484,7 @@ private struct AllApps: View {
                         VStack(spacing: TouchTokens.Space.s) {
                             AppIcon(image: catalog.icon(for: item.app), size: 72)
                             Text(item.app.name).font(TouchTokens.Font.label.font).lineLimit(1).frame(maxWidth: 116)
-                            Circle()
-                                .fill(.secondary)
-                                .frame(width: 6, height: 6)
-                                .opacity(pid == nil ? 0 : 1)
+                            Text(pid == nil ? " " : KeyboardText.running).font(.caption)
                                 .padding(.top, -TouchTokens.Space.xs)
                         }
                         .contentShape(Rectangle())

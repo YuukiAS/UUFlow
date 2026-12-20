@@ -46,8 +46,8 @@ extension Orientation {
 }
 
 extension ScreenConfig {
-    /// 列表里名字下面那一行：「竖 · iPhone 17 Pro Max」
-    var summary: String { "\(orientation.title) · \(device.displayName)" }
+    /// 列表里名字下面那一行：「竖　iPhone 17 Pro Max」
+    var summary: String { "\(orientation.title)　\(device.displayName)" }
     var symbol: String { device.kind.symbol(orientation) }
     /// 屏上的点数（基准那一档）：「950 × 660 点」
     var sizeText: String {

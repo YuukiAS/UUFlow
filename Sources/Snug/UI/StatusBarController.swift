@@ -1,4 +1,4 @@
-// 菜单栏：顶上一行说清此刻的状态（远程中 · 设备 · 正在看哪块屏）；「App 资源库」给电脑屏用，在哪块屏的菜单栏点就在哪块屏打开；
+// 菜单栏：顶上一行说清此刻的状态（远程中　设备　正在看哪块屏）；「App 资源库」给电脑屏用，在哪块屏的菜单栏点就在哪块屏打开；
 // 设置、关于（同样摆到点的那块屏）、退出。手机、平板屏上的操作都在屏上的面板里。每次展开都按 AppState 现做，和设置窗口永远一致
 import AppKit
 import Observation
@@ -25,9 +25,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refreshButton()
     }
 
-    /// 菜单栏图标：SF Symbols，同原型（系统图标本身就是模板图，深色菜单栏自动反白）
-    private static let icon: NSImage? = NSImage(systemSymbolName: "iphone.radiowaves.left.and.right", accessibilityDescription: "UUFlow")?
-        .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+    /// 单色矢量作为系统模板，在深色菜单栏中自动反白。
+    private static let icon: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "I1-light", withExtension: "svg"),
+              let image = NSImage(contentsOf: url) else {
+            Log.warn("菜单栏图标不可用，改用系统图标")
+            return NSImage(systemSymbolName: "iphone.radiowaves.left.and.right", accessibilityDescription: "UUFlow")
+        }
+        image.size = NSSize(width: 20, height: 20)
+        image.isTemplate = true
+        image.accessibilityDescription = "UUFlow"
+        return image
+    }()
 
     /// 屏都关着、没有权限时图标变灰；提示文字随状态变
     private func refreshButton() {
@@ -62,7 +71,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     /// 最上面一行：状态图标块 + 此刻的状态和一行说明。只看不点，所以用自定义视图（不会高亮）
     private func status() -> NSMenuItem {
-        let view = NSHostingView(rootView: MenuStatusView(text: StatusText(state), status: state.status))
+        let view = NSHostingView(rootView: MenuStatusView(state: state))
         view.frame.size = view.fittingSize
         view.autoresizingMask = [.width]
         let it = NSMenuItem()
@@ -97,8 +106,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 }
 
 struct MenuStatusView: View {
-    let text: StatusText
-    let status: StatusToken
+    let state: AppState
+    private var text: StatusText { StatusText(state) }
+    private var status: StatusToken { state.status }
 
     var body: some View {
         HStack(spacing: MacTokens.Space.s) {
@@ -109,10 +119,19 @@ struct MenuStatusView: View {
                 .background(status.color.gradient, in: RoundedRectangle(cornerRadius: MacTokens.Radius.iconTile, style: .continuous))
             VStack(alignment: .leading, spacing: MacTokens.Space.xxs) {
                 Text(text.headline).font(.system(size: MacTokens.Font.body.size, weight: .medium))
-                if let detail = text.detail { Text(detail).font(.system(size: MacTokens.Font.callout.size)).foregroundStyle(.secondary) }
+                if let detail = text.detail, !state.keyboard.active || state.watchedScreen == nil || state.gesturesFailed || !state.accessibilityTrusted { Text(detail).font(.callout) }
+                if state.keyboard.active {
+                    if let notice = state.keyboardNotice { Text(notice) }
+                    Text((state.keyboard.observed || state.keyboard.name == nil ? KeyboardText.controller : KeyboardText.last) + "　" +
+                         (state.keyboard.name ?? KeyboardText.unconfirmed))
+                    Text(KeyboardText.screen + "　" + state.currentScreenName)
+                    Text(KeyboardText.keyboard + "　" + state.keyboardPlan)
+                    Text(state.keyboardResult).font(.callout)
+                }
             }
         }
-        .fixedSize()
+        .frame(width: 300, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 14)
         .padding(.vertical, MacTokens.Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)

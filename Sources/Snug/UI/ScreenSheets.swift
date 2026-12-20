@@ -120,7 +120,7 @@ struct ScreenDetailSheet: View {
                 StatusTile(MacTokens.IconTile.screen(symbol: screen.symbol))
                 VStack(alignment: .leading, spacing: MacTokens.Space.xxs) {
                     Text(screen.name).font(.headline)
-                    Text("\(screen.device.kind.title) · \(screen.sizeText)").foregroundStyle(.secondary)
+                    Text("\(screen.device.kind.title)　\(screen.sizeText)").foregroundStyle(.secondary)
                 }
             }
             Form {
@@ -242,7 +242,7 @@ struct DeviceMenu: View {
                 Menu(brand.label(mixed: kinds.count > 1)) {
                     ForEach(brand.models) { model in
                         let size = model.screen.sizeText(in: orientation)
-                        Toggle(model.name == size ? size : "\(model.name) · \(size)",
+                        Toggle(model.name == size ? size : "\(model.name)　\(size)",
                                isOn: Binding(get: { model.id == current.model }, set: { _ in choose(DeviceChoice(model)) }))
                     }
                 }
@@ -263,12 +263,12 @@ struct DeviceMenu: View {
 
 extension DeviceCatalog.Brand {
     /// 品牌分节的名字（这里的型号菜单、屏上的型号页共用）：只列一类时就是品牌名；
-    /// 几类混着列时手机以外的写明类别（「Apple · 平板」），手机最常见，不写
+    /// 几类混着列时手机以外的写明类别（「Apple　平板」），手机最常见，不写
     func label(mixed: Bool) -> String {
         guard mixed else { return name }
         switch kind {
         case .phone: return name
-        case .tablet, .computer: return "\(name) · \(kind.title)"
+        case .tablet, .computer: return "\(name)　\(kind.title)"
         }
     }
 }

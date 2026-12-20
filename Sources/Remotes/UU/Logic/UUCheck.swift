@@ -135,7 +135,7 @@ package enum UUCheck {
         let fails = items.filter { $0.status == .fail }.count
         let warns = items.filter { $0.status == .warn }.count
         let verdict = fails > 0 ? "发现 \(fails) 项问题" : warns > 0 ? "未发现问题，\(warns) 项需留意" : "未发现兼容问题"
-        return (["UU远程 兼容自检 · \(stamp.string(from: date)) · 回看 \(hours) 小时", "结论：\(verdict)", ""]
+        return (["UU远程 兼容自检　\(stamp.string(from: date))　回看 \(hours) 小时", "结论：\(verdict)", ""]
             + items.map { "\($0.status.symbol) \($0.title)：\($0.detail)" }).joined(separator: "\n")
     }
 

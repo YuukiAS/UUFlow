@@ -16,6 +16,7 @@ package struct UUElement: Equatable, Sendable {
     package enum Kind: Equatable, Sendable {
         /// 静态文字
         case text(String)
+        case image(String)
         case table
         case row
         case other
@@ -35,8 +36,44 @@ package enum ControllerTable: Equatable, Sendable, CustomStringConvertible {
     case unreadable
     /// 窗口读得到，但没认出控制端行
     case unrecognized
-    /// 认出的控制端名称：按表格里的顺序、去重，不为空
+    /// 认出的控制端名称：按表格里的顺序，不为空
     case shown([String])
+
+    /// 同一父节点下的设备图标紧邻名称。禁止把工具栏、其它详情页或重复名称拼成证据。
+    static func platform(for names: [String], in windows: [UUElement]) -> KeyboardMode? {
+        guard names.count == 1, let name = names.first else { return nil }
+        var matches: [String] = []
+        func visit(_ element: UUElement) {
+            let nodes = element.children
+            for i in nodes.indices where nodes[i].kind == .text("全部设备") {
+                for j in nodes.indices.dropFirst(i + 1) {
+                    if nodes[j].kind == .image("home device assistance icon") { break }
+                    if nodes[j].kind == .text(name) {
+                        guard case .image(let icon) = nodes[j-1].kind else {
+                            matches.append("")
+                            continue
+                        }
+                        matches.append(icon)
+                    }
+                }
+            }
+            nodes.forEach(visit)
+        }
+        windows.forEach(visit)
+        guard matches.count == 1 else { return nil }
+        switch matches[0] {
+        case "icon device win 20 on", "icon device win 20 off",
+             "icon device windows 20 on", "icon device windows 20 off": return .windows
+        case "icon device macos 20 on", "icon device macos 20 off": return .mac
+        default: return nil
+        }
+    }
+
+    package static func platform(in windows: [UUElement]) -> KeyboardMode? {
+        let rows = windows.flatMap(localTables).flatMap(\.rows).map(\.texts).filter { $0.contains(controlMark) }
+        guard rows.count == 1 else { return nil }
+        return platform(for: ControllerTable(rows: rows).names, in: windows)
+    }
 
     /// 本机被控页的标题
     package static let pageTitle = "本机被控中"
@@ -47,7 +84,10 @@ package enum ControllerTable: Equatable, Sendable, CustomStringConvertible {
 
     /// windows：UU 每个窗口的界面树
     package init(windows: [UUElement]) {
-        self.init(rows: windows.flatMap(Self.localTables).flatMap(\.rows).map(\.texts))
+        // 日志摘要沿用去重规则；原生路由保留重名行，让多行安全旁路。
+        let rows = windows.flatMap(Self.localTables).flatMap(\.rows).map(\.texts)
+        let names = rows.flatMap { ControllerTable(rows: [$0]).names }
+        self = names.isEmpty ? .unrecognized : .shown(names)
     }
 
     /// 远程已经发生、左侧有「本机被控中」卡片，但详情表格收着：系统层可以只点开这张本机卡片，再沿用同一套表格识别。

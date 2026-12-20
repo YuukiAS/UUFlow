@@ -8,22 +8,33 @@ public struct ControllerBinding: Codable, Equatable, Hashable, Sendable, Identif
     /// 只在这条控制端路由生效的远程会话里，把目标屏临时设为主屏；不写入 AppConfig.mainScreen
     public var mainDuringSession: Bool
 
+    /// nil 保留旧设置，明确关闭时即使平台可识别也不启用。
+    public var keyboardMode: KeyboardMode?
+
     public var id: String { name }
 
-    public init(name: String, screen: ScreenID?, mainDuringSession: Bool = false) {
+    public init(name: String, screen: ScreenID?, mainDuringSession: Bool = false, keyboardMode: KeyboardMode? = nil) {
         self.name = name
+        self.keyboardMode = keyboardMode
         self.screen = screen
         self.mainDuringSession = screen != nil && mainDuringSession
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, screen, mainDuringSession
+        case name, screen, mainDuringSession, keyboardMode
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         screen = try c.decodeIfPresent(ScreenID.self, forKey: .screen)
+        if c.contains(.keyboardMode) {
+            do { keyboardMode = try c.decode(KeyboardMode.self, forKey: .keyboardMode) }
+            catch {
+                Log.warn("控制端键盘模式无效，保留屏幕规则并关闭增强")
+                keyboardMode = .off
+            }
+        }
         let requestedMain = try c.decodeIfPresent(Bool.self, forKey: .mainDuringSession) ?? false
         mainDuringSession = screen != nil && requestedMain
     }
@@ -32,6 +43,7 @@ public struct ControllerBinding: Codable, Equatable, Hashable, Sendable, Identif
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(name, forKey: .name)
         try c.encode(screen, forKey: .screen)
+        try c.encodeIfPresent(keyboardMode, forKey: .keyboardMode)
         if mainDuringSession { try c.encode(true, forKey: .mainDuringSession) }
     }
 }

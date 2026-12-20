@@ -1,0 +1,37 @@
+import Foundation
+
+/// 仅暴露执行所需的字段。以本次状态变更时间区分同一模式的不同请求，心跳不改变请求身份。
+public struct KeyboardPublisher {
+    private let url: URL
+    private var last: SessionKeyboard?
+    private var written: Date?
+    public private(set) var changedAt: TimeInterval?
+
+    public init(url: URL) { self.url = url }
+
+    @discardableResult
+    public mutating func publish(_ keyboard: SessionKeyboard, now: Date) throws -> Bool {
+        let age = written.map { now.timeIntervalSince($0) } ?? 0
+        let changed = keyboard != last || age < 0
+        guard changed || (keyboard.active && age >= 5) else { return false }
+        let stamp = now.timeIntervalSince1970
+        // 缓存与实读的切换立即写出，但助手仍在执行同一个请求。
+        let renewed = age < 0 || keyboard.episodeID != last?.episodeID || keyboard.name != last?.name
+            || keyboard.mode != last?.mode || keyboard.selection != last?.selection
+        let request = renewed ? stamp : changedAt ?? stamp
+        let state: [String: Any] = [
+            "schema_version": 1, "episode_active": keyboard.active,
+            "effective_mode": keyboard.mode.rawValue, "held": keyboard.held,
+            "controller_name": keyboard.name.map { $0 as Any } ?? NSNull(),
+            "updated_at": stamp, "changed_at": request
+        ]
+        let data = try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try data.write(to: url, options: .atomic)
+        last = keyboard
+        written = now
+        changedAt = request
+        return true
+    }
+}

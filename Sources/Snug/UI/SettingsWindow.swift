@@ -17,16 +17,25 @@ struct ScreensPage: View {
     let navigation: any Navigation
     /// 打开着的表单：添加屏幕、某块屏的详情（渲染样例用初值）
     @State var sheet: ScreenSheet?
+    @State var editing: ControllerBinding? = nil
 
     private var controllerNames: [String] {
         var names = state.config.controllerBindings.map(\.name)
         for name in state.controllers where !names.contains(name) { names.append(name) }
+        if let last = state.keyboard.name, !names.contains(last) { names.append(last) }
         return names
     }
 
     var body: some View {
         Form {
-            Section { StatusHeader(state: state, navigation: navigation) }
+            Section {
+                if state.connection == .idle || !state.accessibilityTrusted {
+                    StatusHeader(state: state, navigation: navigation)
+                }
+                if state.connection != .idle {
+                    SessionSummary(state: state, intents: intents)
+                }
+            }
             let issues = Issue.all(state, intents)
             if !issues.isEmpty {
                 Section { ForEach(issues) { IssueRow(issue: $0) } }
@@ -34,17 +43,28 @@ struct ScreensPage: View {
             Section {
                 if controllerNames.isEmpty {
                     Text("连接一次后，这里会显示 UU远程 读到的控制端名称。")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary.opacity(0.80))
                 } else {
                     ForEach(controllerNames, id: \.self) { name in
-                        ControllerBindingRow(name: name, connected: state.controllers.contains(name), state: state, intents: intents)
+                        let rule = state.config.binding(for: name) ?? ControllerBinding(name: name, screen: nil)
+                        Button { editing = rule } label: {
+                            RuleRow(rule: rule, state: state)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
                     }
                 }
             } header: {
-                Text("控制端规则")
+                HStack {
+                    Text(KeyboardText.rules)
+                    Text(KeyboardText.persistent).font(.callout)
+                    Spacer()
+                    Text("屏幕").frame(width: 130, alignment: .leading)
+                    Text(KeyboardText.keyboard).frame(width: 94, alignment: .leading)
+                }
             } footer: {
                 Text("未配置、读不到名称或同时出现多个名称时，UUFlow 默认旁路，不创建虚拟屏。")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.primary)
             }
             Section {
                 ForEach(state.config.screens) { screen in
@@ -53,14 +73,14 @@ struct ScreensPage: View {
                               details: { sheet = .detail(screen.id) })
                 }
                 if state.config.screens.isEmpty {
-                    Text("还没有屏幕").foregroundStyle(.secondary)
+                    Text("还没有屏幕").foregroundStyle(.primary.opacity(0.80))
                 }
             } header: {
                 Text("屏幕")
             } footer: {
                 HStack(alignment: .firstTextBaseline, spacing: MacTokens.Space.s) {
                     Text("每个控制端只创建绑定的一块屏；关闭的屏不会创建。")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.primary.opacity(0.80))
                     Spacer(minLength: MacTokens.Space.m)
                     Button { sheet = .add } label: { Label("添加屏幕…", systemImage: "plus") }
                         .disabled(state.config.screens.count >= ScreenConfig.limit)
@@ -70,52 +90,15 @@ struct ScreensPage: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: MacTokens.Size.settingsWidth)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: MacTokens.Size.settingsWidth, height: 425)
+        .sheet(item: $editing) { rule in
+            RuleEditor(rule: rule, state: state, intents: intents)
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .add: AddScreenSheet(state: state, intents: intents) { self.sheet = nil }
             case .detail(let id): ScreenDetailSheet(id: id, state: state, intents: intents) { self.sheet = nil }
             }
-        }
-    }
-}
-
-private struct ControllerBindingRow: View {
-    private enum Selection: Hashable {
-        case unconfigured
-        case bypass
-        case screen(ScreenID)
-    }
-
-    let name: String
-    let connected: Bool
-    let state: AppState
-    let intents: any AppIntents
-
-    var body: some View {
-        LabeledContent {
-            Picker("处理方式", selection: Binding(get: {
-                guard let binding = state.config.binding(for: name) else { return Selection.unconfigured }
-                return binding.screen.map(Selection.screen) ?? .bypass
-            }, set: { selection in
-                switch selection {
-                case .unconfigured: break
-                case .bypass: intents.bindController(name, to: nil)
-                case .screen(let id): intents.bindController(name, to: id)
-                }
-            })) {
-                Text("旁路（默认）").tag(Selection.unconfigured)
-                Text("始终旁路").tag(Selection.bypass)
-                Divider()
-                ForEach(state.config.screens) { screen in
-                    Text(screen.name).tag(Selection.screen(screen.id))
-                }
-            }
-            .labelsHidden()
-            .fixedSize()
-        } label: {
-            SettingLabel(name, detail: connected ? "当前连接" : "已记录", tile: MacTokens.IconTile.screen(symbol: "network"))
         }
     }
 }
@@ -133,7 +116,7 @@ enum ScreenSheet: Identifiable, Equatable {
     }
 }
 
-/// 屏幕列表的一行：类别图标、名字、横竖·型号、「在看」、开关、ⓘ
+/// 屏幕列表的一行：类别图标、名字、横竖　型号、「在看」、开关、ⓘ
 private struct ScreenRow: View {
     let screen: ScreenConfig
     let watching: Bool
@@ -145,24 +128,13 @@ private struct ScreenRow: View {
             SettingLabel(screen.name, detail: screen.summary, tile: MacTokens.IconTile.screen(symbol: screen.symbol))
             Spacer(minLength: MacTokens.Space.s)
             if watching {
-                Label("在看", systemImage: "circle.fill")
-                    .labelStyle(WatchingBadge())
+                Text("在看").font(.callout)
             }
             Toggle("", isOn: $enabled).labelsHidden().toggleStyle(.switch)
             Button(action: details) { Image(systemName: "info.circle") }
                 .buttonStyle(.borderless)
                 .help("详情")
                 .accessibilityLabel("\(screen.name) 详情")
-        }
-    }
-}
-
-/// 「在看」：绿点 + 字
-private struct WatchingBadge: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: MacTokens.Space.xs) {
-            configuration.icon.font(.system(size: 6)).foregroundStyle(MacTokens.Color.positive)
-            configuration.title.font(.callout).foregroundStyle(.secondary)
         }
     }
 }
@@ -178,7 +150,7 @@ private struct StatusHeader: View {
             StatusTile(state.accessibilityTrusted ? state.status.tile : MacTokens.IconTile.accessibility)
             VStack(alignment: .leading, spacing: MacTokens.Space.xs) {
                 Text(text.headline).font(.headline)
-                if let detail = text.detail { Text(detail).foregroundStyle(.secondary) }
+                if let detail = text.detail { Text(detail).foregroundStyle(.primary.opacity(0.80)) }
             }
             Spacer(minLength: MacTokens.Space.m)
             if !state.accessibilityTrusted {
@@ -243,7 +215,7 @@ private struct IssueRow: View {
                     .frame(width: MacTokens.Size.iconTile)
                 VStack(alignment: .leading, spacing: MacTokens.Space.xxs) {
                     Text(issue.text.headline)
-                    if let detail = issue.text.detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
+                    if let detail = issue.text.detail { Text(detail).font(.callout).foregroundStyle(.primary.opacity(0.80)) }
                 }
             }
         }
@@ -260,7 +232,7 @@ struct TouchPage: View {
         Form {
             Section {
                 Toggle(isOn: Binding(get: { state.config.gestures }, set: { intents.setGestures($0) })) {
-                    SettingLabel("触控手势", detail: "单指滚动 · 长按选择 · 长按松开右键", tile: MacTokens.IconTile.gestures)
+                    SettingLabel("触控手势", detail: "单指滚动　长按选择　长按松开右键", tile: MacTokens.IconTile.gestures)
                 }
                 LabeledContent {
                     ZoomSlider(steps: Binding(get: { state.config.zoomSteps }, set: { intents.setZoomSteps($0) }))
@@ -268,11 +240,11 @@ struct TouchPage: View {
                     SettingLabel("字号放大", detail: "窗口放上来时默认放大的级数", tile: MacTokens.IconTile.zoom)
                 }
                 Toggle(isOn: Binding(get: { state.config.screenshot }, set: { intents.setScreenshot($0) })) {
-                    SettingLabel("截图", detail: "小横条左侧的相机键 · 截当前窗口到剪贴板", tile: MacTokens.IconTile.screenshot)
+                    SettingLabel("截图", detail: "小横条左侧的相机键　截当前窗口到剪贴板", tile: MacTokens.IconTile.screenshot)
                 }
             } footer: {
                 Text("只作用于手机和平板屏。电脑屏不翻译手势、不放大字号。")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.primary.opacity(0.80))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

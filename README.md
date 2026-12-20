@@ -4,7 +4,7 @@ UUFlow 是面向 UU远程 的 macOS 显示增强工具。它会根据当前真�
 
 > UUFlow 不是 UU远程 官方软件。目前没有公开的 UUFlow 二进制 Release；请从源码构建和安装。
 
-[English](README.en.md) · [日本語](README.ja.md) · [开发文档](docs/development.md) · [工作原理](docs/how-it-works.md)
+[English](README.en.md)　[日本語](README.ja.md)　[开发文档](docs/development.md)　[工作原理](docs/how-it-works.md)
 
 ## 当前能力
 
@@ -20,7 +20,7 @@ Phase 1 已完成并冻结：
 - Neo 断开或换手时先恢复原物理主屏，再撤虚拟屏；
 - 创建、撤除虚拟屏时保护物理显示器原有分辨率、HiDPI 与刷新率。
 
-控制端 keyboard mode、LOCAL / REMOTE、Alt+Tab 和触控板尚未实现，不属于当前版本能力。
+连接后，在「屏幕」页查看本次控制端、屏幕和键盘模式。临时选择只影响本次远程。按键转换需要另行接入键盘增强服务。控制端快捷键路由与触控板尚未接入。
 
 ## 安装
 

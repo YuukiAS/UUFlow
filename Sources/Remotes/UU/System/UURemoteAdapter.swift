@@ -22,12 +22,16 @@ package final class UURemoteAdapter: RemoteAdapter {
     package func sample(wallClock: Date) -> RemoteObservation {
         let capture = captureLog.sample(at: wallClock)
         let overlay = UURemoteApp.overlayVisible()
-        let table = controllers.poll()
+        let reading = controllers.poll()
+        let table = reading.table
         if AX.isTrusted,
            interfaceRecovery.shouldOpen(present: overlay || capture.active == true, controllers: table, now: wallClock) {
             UURemoteApp.openInterfaceInBackground()
         }
-        return UUSignals(overlayVisible: overlay, controllers: table, captureActive: capture.active)
+        var observation = UUSignals(overlayVisible: overlay, controllers: reading.fresh ? table : .unreadable, captureActive: capture.active)
             .observation(streamedDisplay: capture.display)
+        observation.keyboardPlatform = reading.platform
+        observation.controllersFresh = reading.fresh
+        return observation
     }
 }

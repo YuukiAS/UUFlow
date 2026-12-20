@@ -47,7 +47,7 @@ struct AboutView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Link(c.name, destination: URL(string: c.url)!)
-                            Text("· \(c.author)").foregroundStyle(.secondary)
+                            Text("　\(c.author)").foregroundStyle(.secondary)
                         }
                     }
                 }

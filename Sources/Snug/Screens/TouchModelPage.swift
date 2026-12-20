@@ -52,7 +52,7 @@ struct TouchModelPage: View {
         let brands = found.filter { $0.kind == current.kind } + found.filter { $0.kind != current.kind }
         LazyVStack(alignment: .leading, spacing: TouchTokens.Space.xxl) {
             if query.isEmpty {
-                TitledSection("当前 · 这块屏按它调整比例") { CurrentPhone(choice: current, orientation: orientation) }
+                TitledSection("当前　这块屏按它调整比例") { CurrentPhone(choice: current, orientation: orientation) }
             }
             if brands.isEmpty {
                 if query.isEmpty {

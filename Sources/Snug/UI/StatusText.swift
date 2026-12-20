@@ -25,7 +25,7 @@ struct StatusText: Equatable {
         switch s.connection {
         case .idle: return "等待连接"
         case .reconnecting: return "连接中断"
-        case .connected: return s.controllers.isEmpty ? "远程中" : "\(s.controllers.joined(separator: "、")) · 远程中"
+        case .connected: return KeyboardText.remote
         }
     }
 
@@ -35,12 +35,12 @@ struct StatusText: Equatable {
         if s.quitting { return "正在还原窗口" }
         if !s.accessibilityTrusted { return "用于移动窗口与转换手势" }
         if !s.config.screens.contains(where: \.enabled) { return "屏幕都已关闭" }
-        if s.connection == .idle { return nil }
+        if s.connection != .connected { return nil }
         if s.gesturesFailed { return "手势转换未启用" }
         let screens = s.config.screens.filter(\.enabled)
         let states = screens.map { s.desks.desks[$0.id]?.screen ?? .off }
         if let watched = s.watchedScreen, let name = s.screen(watched)?.name {
-            return s.desks.desks[watched]?.placed.map { "正在看「\(name)」· \($0.window.app)" } ?? "正在看「\(name)」"
+            return s.desks.desks[watched]?.placed.map { "正在看「\(name)」　\($0.window.app)" } ?? "正在看「\(name)」"
         }
         if states.contains(.preparing) { return "正在准备屏幕" }
         if states.contains(.failed) { return "有屏幕创建失败" }

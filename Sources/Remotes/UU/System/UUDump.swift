@@ -44,7 +44,7 @@ package enum UUDump {
             case .text(let text): text.isEmpty ? nil : "「\(text)」"
             case .table: "表格"
             case .row: "行"
-            case .other: nil
+            case .other, .image: nil
             }
             if let label { lines.append(String(repeating: "  ", count: depth) + label) }
             for child in element.children { walk(child, depth: label == nil ? depth : depth + 1) }

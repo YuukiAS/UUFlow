@@ -18,5 +18,14 @@ class VisibleCopyTests(unittest.TestCase):
                        'Text(app.name)', 'Image(systemName: "xmark.circle.fill")'):
             self.assertFalse(findings(source))
 
+    def test_resources_and_joined_output(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as work:
+            assets = Path(work) / 'Assets'
+            assets.mkdir()
+            (assets / 'test.json').write_text('["x' + chr(0x2022) + 'y"]')
+            self.assertEqual(len(scan(Path(work))), 1)
+            self.assertTrue(findings(''.join(['abc', chr(0x2219), 'def'])))
+
     def test_product(self):
         self.assertEqual(scan(Path(__file__).resolve().parents[1]), [])

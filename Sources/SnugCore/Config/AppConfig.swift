@@ -140,7 +140,19 @@ public struct AppConfig: Codable, Equatable, Sendable {
             screens = [.legacyPhone(phone, enabled: enabled)]
         }
         var seenControllers = Set<String>()
-        controllerBindings = ((try? c.decodeIfPresent([ControllerBinding].self, forKey: .controllerBindings)) ?? []).compactMap { binding in
+        let bindings: [Lossy<ControllerBinding>]
+        do {
+            bindings = try c.decodeIfPresent([Lossy<ControllerBinding>].self, forKey: .controllerBindings) ?? []
+        } catch DecodingError.typeMismatch {
+            // 控制端规则可缺省，保留其他设置，沿用旧版对此字段的容错。
+            Log.warn("控制端规则应为列表，忽略此字段")
+            bindings = []
+        }
+        controllerBindings = bindings.enumerated().compactMap { index, item in
+            guard case .success(let binding) = item.result else {
+                Log.warn("配置里第 \(index + 1) 条控制端规则无效，丢掉这一项")
+                return nil
+            }
             let name = binding.name
             guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, seenControllers.insert(name).inserted else {
                 Log.warn("配置里的控制端规则名称为空或重复，丢掉这一项")

@@ -94,9 +94,22 @@ public final class Screenshots {
 
     public var trusted: Bool { system.trusted }
 
+    @discardableResult
+    public func enqueue(_ window: WindowInfo, on screen: ScreenID, isCurrent: @escaping @MainActor () -> Bool) -> Task<Void, Never> {
+        // 排队时就记下编号，关闭截图键后再打开也不能恢复旧请求。
+        serial += 1
+        let ticket = serial
+        capturing = screen
+        return Task {
+            guard ticket == serial else { return }
+            capturing = nil
+            await take(window, on: screen, isCurrent: isCurrent)
+        }
+    }
+
     /// 截 window，整张放进剪贴板，缩略图浮在 screen 上。连点时以最后一次为准；哪块屏在裁剪都不截（剪贴板里是那张在裁的图）
-    public func take(_ window: WindowInfo, on screen: ScreenID) async {
-        guard overlay?.isCropping != true else { return }
+    public func take(_ window: WindowInfo, on screen: ScreenID, isCurrent: () -> Bool = { true }) async {
+        guard isCurrent(), overlay?.isCropping != true else { return }
         guard system.trusted else {
             Log.info("截图：没有录屏权限，提示去 Mac 上授权")
             return set(.notice(.needsPermission), on: screen)
@@ -114,6 +127,7 @@ public final class Screenshots {
         // 截的这段时间里又点了一次、那块屏没了、或者进了裁剪：这一张作废，剪贴板也不动
         guard mine == serial else { return Log.info("截图：\(window.label) 截完时已不需要，丢弃") }
         capturing = nil
+        guard isCurrent() else { return }
         guard overlay?.isCropping != true else { return Log.info("截图：\(window.label) 截完时正在裁剪，丢弃") }
         switch result {
         case .success(let image):

@@ -13,7 +13,7 @@ def findings(text):
 
 def scan(root: Path):
     paths = list(root.glob('README*.md')) + list(root.glob('docs/**/*.md'))
-    paths += [p for p in (root / 'Sources').rglob('*')
+    paths += [p for directory in ('Sources', 'Assets') for p in (root / directory).rglob('*')
               if p.suffix in ('.swift', '.strings', '.xcstrings', '.svg', '.json')]
     result = []
     for path in sorted(paths):

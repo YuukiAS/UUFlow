@@ -222,7 +222,12 @@ final class ScreenIntents: TouchIntents {
 
     func takeScreenshot() {
         guard let window = app.state.desks.desks[id]?.placed?.window else { return }
-        Task { await app.screenshots.take(window, on: id) }
+        let revision = app.state.workspaceRevision
+        app.screenshots.enqueue(window, on: id) { [weak app, id] in
+            guard let app else { return false }
+            return app.state.config.screenshot && app.state.workspaceRevision == revision
+                && app.state.desks.desks[id]?.placed?.window.key == window.key
+        }
     }
 
     func openCrop() { app.screenshots.openCrop() }

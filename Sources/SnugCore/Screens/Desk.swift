@@ -127,7 +127,7 @@ public final class Desk {
     var snapshot: Snapshot {
         var copy = Snapshot(state: state, settings: saved)
         for p in Array(parked.values) + [placement].compactMap({ $0 }) {
-            copy.settings[p.window.key] = (p.record.zoom, p.width)
+            copy.settings[p.window.key] = (zoomOwner(for: p).source.record.zoom, p.width)
         }
         return copy
     }
@@ -139,9 +139,34 @@ public final class Desk {
         key == placedWindow ? placement?.record : parked[key]?.record
     }
 
+    // Zed 的字号由整个进程共享。跨屏也只用一条非零还原记录，回写到原来那块屏。
+    private func zoomOwner(for p: Placement) -> (desk: Desk, source: Placement) {
+        guard ZoomBook.scope(of: p.window.bundleID) == .app, p.record.zoom == 0 else { return (self, p) }
+        for desk in env.liveDesks() {
+            if let current = desk.placement, current.window.key.pid == p.window.key.pid, current.record.zoom != 0 {
+                return (desk, current)
+            }
+            if let other = desk.parked.values.first(where: { $0.window.key.pid == p.window.key.pid && $0.record.zoom != 0 }) {
+                return (desk, other)
+            }
+        }
+        return (self, p)
+    }
+
+    private func refreshSharedZoom(_ window: WindowInfo) {
+        guard ZoomBook.scope(of: window.bundleID) == .app else { return }
+        for desk in env.liveDesks() where desk.placedWindow?.pid == window.key.pid {
+            desk.publishPlacement()
+        }
+    }
+
+    private func publishPlacement() {
+        state.placed = placement.map { Placed(window: $0.window, zoom: zoomOwner(for: $0).source.record.zoom) }
+    }
+
     private var placement: Placement? {
         didSet {
-            state.placed = placement.map { Placed(window: $0.window, zoom: $0.record.zoom) }
+            publishPlacement()
             if placement?.window.key != oldValue?.window.key { state.closeButton = nil }
         }
     }
@@ -284,7 +309,7 @@ public final class Desk {
         // 带着字号回来的不重复放大，只补差的那几级
         let target = saved.removeValue(forKey: window.key)?.zoom
             ?? env.zoomBook.steps(for: window.bundleID, default: env.defaultZoom)
-        let steps = target - next.record.zoom
+        let steps = target - zoomOwner(for: next).source.record.zoom
         guard zoom, steps != 0 else { return }
         // 窗口已经在屏上了，剩下的只是调字号
         advance(to: .zooming)
@@ -392,6 +417,7 @@ public final class Desk {
         if let current = placement { parked[current.window.key] = current }
         parked[next.window.key] = nil
         placement = next
+        refreshSharedZoom(next.window)
         replaced = nil
         state.waitingForReplacement = false
         state.closeButton = next.closeButton
@@ -455,6 +481,8 @@ public final class Desk {
 
     /// 把屏上的窗口交出去（接手的屏写下账的那一刻，见 Handover）：不还原，露出列表；这边的账等 transferred 再销
     func handOver(_ key: WindowKey) {
+        let outgoing = key == placedWindow ? placement?.window : parked[key]?.window
+        defer { if let outgoing { refreshSharedZoom(outgoing) } }
         state.recent.removeAll { $0.key == key }
         saved[key] = nil
         if key == placedWindow {
@@ -462,6 +490,7 @@ public final class Desk {
             state.listVisible = true
         } else {
             parked[key] = nil
+            publishPlacement()
         }
     }
 
@@ -624,6 +653,7 @@ public final class Desk {
         if let left = await putBack(p.record, restoringState: restoringState) {
             p.record = left
             parked[key] = p
+            publishPlacement()
             return false
         }
         handOver(key)
@@ -692,6 +722,14 @@ public final class Desk {
             guard await windows.zoom(record.window, steps: -zoom) else { return await stuckOrGone(record, "缩不回字号") }
             record.zoom = 0
             write(record)
+            // 后续移动即使失败，进程里的字号也已经还原。
+            if ZoomBook.scope(of: record.bundleID) == .app {
+                if placedWindow == record.window { placement?.record.zoom = 0 }
+                else { parked[record.window]?.record.zoom = 0 }
+                for desk in env.liveDesks() where desk.placedWindow?.pid == record.window.pid {
+                    desk.publishPlacement()
+                }
+            }
         }
         let target = env.screens.currentFrame(record.original)
         guard let got = await windows.move(record.window, to: target) else {
@@ -772,10 +810,10 @@ public final class Desk {
         guard let p = placement else { return }
         guard await windows.exists(p.window.key) else {
             Log.info("屏上的 \(p.window.label) 在 UUFlow 之外关了，回到 App 资源库")
-            handOver(p.window.key)
-            replaced = (p.window.key.pid, p.known.union([p.window.key]), timeline.now + Self.replaceWait)
-            await leaveBehind(p.record)
             state.waitingForReplacement = true
+            replaced = (p.window.key.pid, p.known.union(ownedKeys).union(state.recent.map(\.key)), timeline.now + Self.replaceWait)
+            handOver(p.window.key)
+            await leaveBehind(p.record)
             await followReplacement()
             await matchWidth()
             return
@@ -854,7 +892,7 @@ public final class Desk {
     /// 字大 / 字小一级，并记到这个 App 名下
     func zoom(by delta: Int) async {
         if await changeZoom(by: delta), let p = placement, let bundle = p.window.bundleID {
-            env.zoomBook.remember(p.record.zoom, for: bundle)
+            env.zoomBook.remember(zoomOwner(for: p).source.record.zoom, for: bundle)
             env.saveZoomBook()
         }
     }
@@ -862,24 +900,31 @@ public final class Desk {
     /// 先记账再发按键，改完核对窗口还铺不铺满。返回是否真的改了
     @discardableResult
     private func changeZoom(by delta: Int) async -> Bool {
-        guard var p = placement else { return false }
+        guard let active = placement else { return false }
+        let owner = zoomOwner(for: active)
+        var p = owner.source
         let before = p.record
         let target = (before.zoom + delta).clamped(to: ZoomBook.range)
         guard target != before.zoom else { return false }
         p.record.zoom = target
-        guard write(p.record) else {
+        guard owner.desk.write(p.record) else {
             state.notice = .recordUnwritable
             return false
         }
-        guard await windows.zoom(p.window.key, steps: target - before.zoom) else {
+        guard await windows.zoom(active.window.key, steps: target - before.zoom) else {
             // 按键没发出去：记录改回原来的级数，不然还原时会多缩
-            write(before)
-            state.notice = await env.unreachable(p.window)
-            Log.warn("\(p.window.label) 找不到了，字号没改")
+            owner.desk.write(before)
+            state.notice = await env.unreachable(active.window)
+            Log.warn("\(active.window.label) 找不到了，字号没改")
             return false
         }
-        placement = p
-        Log.info("\(p.window.label) 字号比原来 \(target > 0 ? "+" : "")\(target) 级")
+        if p.window.key == owner.desk.placedWindow {
+            owner.desk.placement = p
+        } else {
+            owner.desk.parked[p.window.key] = p
+        }
+        refreshSharedZoom(active.window)
+        Log.info("\(active.window.label) 字号比原来 \(target > 0 ? "+" : "")\(target) 级")
         await timeline.sleep(Self.settleDelay)
         // 在列表里调的字号：窗口被盖着，返回时 reveal 再补铺；这时铺会把屏换到窗口那一档
         if !state.listVisible { await refill(because: "字号改了") }

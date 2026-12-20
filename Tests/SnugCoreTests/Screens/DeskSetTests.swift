@@ -41,6 +41,36 @@ private extension Rig {
 @Suite("多块屏 DeskSet")
 @MainActor
 struct DeskSetTests {
+    @Test(arguments: [false, true]) func sharedZoomAcrossScreens(failMove: Bool) async throws {
+        let rig = try Rig()
+        let a = WindowInfo(key: WindowKey(pid: 22, id: 32), app: "Zed", bundleID: "dev.zed.Zed", title: "A")
+        let b = WindowInfo(key: WindowKey(pid: 22, id: 33), app: a.app, bundleID: a.bundleID, title: "B")
+        rig.windows.add(a.key, frame: ghosttyHome, info: a)
+        rig.windows.add(b.key, frame: finderHome, info: b)
+        await rig.readyTwo()
+        await rig.pull(a)
+        await rig.pull(b)
+        await rig.pull(a)
+        rig.set.pull(b, on: second)
+        await rig.set.idle()
+        #expect(rig.set.state.desks[second]?.placed?.zoom == 2)
+        rig.set.zoom(by: 1, on: second)
+        await rig.set.idle()
+        #expect(rig.set.state.desks[.phone]?.placed?.zoom == 3)
+        #expect(rig.set.state.desks[second]?.placed?.zoom == 3)
+        if failMove {
+            rig.windows.blockMoves()
+            rig.set.putBack(on: .phone)
+        } else {
+            rig.set.setWishes([rig.secondWish()])
+        }
+        await rig.set.idle()
+        #expect(rig.set.state.desks[second]?.placed?.zoom == 0)
+        rig.windows.blockMoves(false)
+        await rig.set.shutdown()
+        #expect(rig.journal.all.filter { $0.hasPrefix("zoom") }.map { $0.split(separator: " ")[2] } == ["+2", "+1", "-3"])
+    }
+
     @Test("旁路结论交给下游时不建屏、不搬窗口，也没有可启用触控翻译的 Desk")
     func bypassIsNoop() async throws {
         let rig = try Rig()

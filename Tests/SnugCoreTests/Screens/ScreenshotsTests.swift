@@ -18,6 +18,35 @@ struct ScreenshotsTests {
         shots.onChange = { changes.list.append($0) }
     }
 
+    @Test func staleAfterCapture() async {
+        await shots.take(ghostty, on: .phone) { shooter.captured.isEmpty }
+        #expect(shooter.captured == [ghostty.key])
+        #expect(shooter.clipboard == nil)
+        #expect(changes.list.isEmpty)
+    }
+
+    @Test func dropScreenBeforeCaptureStarts() async {
+        let request = shots.enqueue(ghostty, on: .phone) { true }
+        shots.dismiss(outside: [])
+        await request.value
+        #expect(shooter.captured.isEmpty)
+        #expect(shooter.clipboard == nil)
+    }
+
+    @Test func dismissBeforeCaptureStarts() async {
+        let request = shots.enqueue(ghostty, on: .phone) { true }
+        shots.dismiss()
+        await request.value
+        #expect(shooter.captured.isEmpty)
+        #expect(shooter.clipboard == nil)
+    }
+
+    @Test func queuedAfterHandoff() async {
+        await shots.take(ghostty, on: .phone, isCurrent: { false })
+        #expect(shooter.captured.isEmpty)
+        #expect(shooter.clipboard == nil)
+    }
+
     @Test("截图：整张进剪贴板，底部浮缩略图")
     func take() async {
         await shots.take(ghostty, on: .phone)

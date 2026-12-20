@@ -173,6 +173,59 @@ struct DeskLeftBehindTests {
         }
     }
 
+    @Test func sharedZoomIsAppliedOnce() async throws {
+        let rig = try Rig()
+        rig.windows.add(zed.key, frame: codeHome, info: zed)
+        rig.windows.add(zedOther.key, frame: clashHome, info: zedOther)
+        await rig.ready()
+        await rig.pull(zed)
+        await rig.pull(zedOther)
+        #expect(rig.desk.state.placed?.zoom == 2)
+        rig.desk.zoom(by: 1)
+        await rig.desk.idle()
+        await rig.pull(zed)
+        #expect(rig.desk.state.placed?.zoom == 3)
+        await rig.desk.shutdown()
+        #expect(rig.journal.all.filter { $0.hasPrefix("zoom") }.map { $0.split(separator: " ")[2] } == ["+2", "+1", "-3"])
+    }
+
+    @Test func sharedZoomReportsTheActiveWindow() async throws {
+        let rig = try Rig()
+        rig.windows.add(zed.key, frame: codeHome, info: zed)
+        rig.windows.add(zedOther.key, frame: clashHome, info: zedOther)
+        await rig.ready()
+        await rig.pull(zed)
+        await rig.pull(zedOther)
+        rig.windows.vanish(zedOther.key)
+        rig.desk.zoom(by: 1)
+        await rig.desk.idle()
+        #expect(rig.desk.state.notice == .windowGone(app: zed.app))
+        #expect(rig.desk.state.placed?.zoom == 2)
+    }
+
+    @Test func parkedWindowCannotReplace() async throws {
+        let rig = try Rig()
+        rig.windows.add(zed.key, frame: codeHome, info: zed)
+        _ = rig.apps.run(AppInfo(bundleID: zed.bundleID!, name: zed.app, path: nil), pid: zed.key.pid)
+        await rig.ready()
+        await rig.pull(zed)
+        rig.windows.add(zedOther.key, frame: clashHome, info: zedOther)
+        await rig.pull(zedOther)
+        await rig.pull(zed)
+        rig.windows.beforeList.withLock { hook in
+            hook = { [weak desk = rig.desk] in
+                guard let desk, let state = desk.desks.state.desks[desk.id] else { return }
+                #expect(!state.listVisible || state.waitingForReplacement)
+            }
+        }
+        await rig.vanishPlaced(zed)
+        #expect(rig.desk.state.placed == nil)
+        let next = WindowInfo(key: WindowKey(pid: 22, id: 34), app: zed.app, bundleID: zed.bundleID, title: "new.rs")
+        rig.windows.add(next.key, frame: codeHome, info: next)
+        await rig.checkReturns()
+        #expect(rig.desk.state.placed?.window == next)
+    }
+
     @Test("Zed 的字号整个 App 共用：关了一个窗口，马上从它别的窗口缩回；没有别的窗口就等它再出窗口时缩回；进程没了就不欠")
     func appWideZoom() async throws {
         let zedApp = AppInfo(bundleID: "dev.zed.Zed", name: "Zed", path: nil)

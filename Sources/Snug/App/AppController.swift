@@ -165,10 +165,7 @@ final class AppController: Sendable {
 
     /// 会话变化统一在这里落地（每拍和菜单的「立即结束」共用）
     private func handle(_ transitions: [SessionTransition]) {
-        if transitions.contains(where: { switch $0 { case .began, .resumed, .controllersChanged: true; default: false } }) {
-            WorkspaceClock.begin()
-        }
-        if !session.observedControllers.isEmpty { WorkspaceClock.mark("取得控制端") }
+        WorkspaceClock.observe(transitions, controllers: session.observedControllers)
         if transitions.contains(.ended) {
             // 远程结束先说一声一块屏都不要，再按「不在远程」重算。不先说「不要」的话，下一次在同一拍里
             // 开始时前后要的屏一样，上一次在手机上退出的屏会带进这一次。同一拍里先「不要」再「要」不会撤屏重建（DeskSet 排队时读的是最新结论）

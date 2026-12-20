@@ -12,6 +12,8 @@ final class DeskEnvironment {
     let paths: SnugPaths
     /// 设置里的默认字号级数
     var defaultZoom: Int
+    /// 只在共享进程字号时查询仍由同一队列管理的屏。
+    var liveDesks: () -> [Desk] = { [] }
     /// 每个 App 在手机、平板屏上记住的字号级数
     var zoomBook: ZoomBook
     /// 在 Snug 屏上被 Snug 之外关掉的窗口欠下的账（见 LeftBehindLedger）

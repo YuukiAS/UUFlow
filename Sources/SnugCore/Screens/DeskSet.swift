@@ -92,6 +92,7 @@ public final class DeskSet {
         env = DeskEnvironment(windows: windows, apps: apps, timeline: timeline, screens: screens,
                               paths: paths, defaultZoom: defaultZoom)
         // 弱引用：ScreenSet 的重试排在计时上，可能比 DeskSet 活得久
+        env.liveDesks = { [weak self] in self.map { Array($0.desks.values) } ?? [] }
         screens.placedWindows = { [weak self] in Set(self?.desks.values.flatMap(\.ownedKeys) ?? []) }
         screens.onChange = { [weak self] in
             guard let self else { return }

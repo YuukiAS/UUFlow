@@ -1,53 +1,68 @@
 # UUFlow
 
-UUFlow is a macOS display companion for UU Remote. It identifies the active controller, creates exactly one device-specific virtual display, and restores windows, the main display, and physical display modes when the session ends.
+When you access a Mac from your phone, you can expand one window to fill the screen. Connect from a laptop and you get a regular Mac desktop sized for that display. **Install UUFlow on the Mac you want to access.** The phone, tablet or computer you connect from only needs UU Remote for these features.
 
-> UUFlow is not official UU Remote software. There is currently no public UUFlow binary release; build and install it from source.
+UUFlow is a third-party macOS menu bar app. UU Remote handles the connection and video. UUFlow creates a display on the Mac, moves windows and restores the layout when the session ends. For now, install from source. There is no public binary release.
 
-[中文](README.md) · [日本語](README.ja.md) · [Development](docs/development.md) · [How it works](docs/how-it-works.md)
+[中文](README.md)　[日本語](README.ja.md)　[Development](docs/development.md)　[How it works](docs/how-it-works.md)
 
-## Current capabilities
+## Choose a display
 
-Phase 1 is complete and frozen:
+| Connecting from | Choose on the Mac | What you get |
+| --- | --- | --- |
+| Phone | Phone display | Pick a window in the App Library, scroll by touch and enlarge text as needed |
+| Tablet | Tablet display | A touch workspace fitted to the tablet |
+| Another computer | Computer display | A regular desktop with an on-demand App Library in the menu bar |
+| Any device using the existing monitor | Always bypass (始终旁路) | The original display arrangement |
 
-- OnePlus 12 (`一加 12 全网通版`) routes only to its landscape display.
-- iPad Air M1 (`iPad Air 5`) routes only to its iPad display.
-- ThinkPad E16 (`THINKPAD-E16`) routes only to a `1280×720` computer display.
-- MacBook Neo (`MacBook-Neo`) routes only to a `1408×881` computer display and temporarily becomes the main display during that session.
-- Legion Y9000P (`LEGION-Y9000P`) explicitly bypasses UUFlow.
-- Unknown, unbound, conflicting, disabled, or missing routes fail closed with no virtual display.
-- Phone and tablet displays retain touch behavior and the App Library; computer displays behave like ordinary desktops.
-- Session teardown restores the original physical main display before removing the Neo display and preserves physical resolution, HiDPI, and refresh rate.
+**The keyboard features below are in development builds and await testing on real devices.** See [device roles](docs/product.md) and the [roadmap](ROADMAP.md#current-goals).
 
-Keyboard mode, LOCAL / REMOTE, Alt+Tab routing, and trackpad work are not implemented yet.
+Open Screens to check the controller, display and keyboard mode. A temporary choice lasts for this session. Key remapping requires a separate helper. Controller shortcut routing and trackpad support are pending.
 
 ## Install from source
 
-Requirements: macOS 14 or later, Xcode/Swift 6, and a working UU Remote installation.
+Use macOS 14 or later, Xcode with Swift 6 and a working UU Remote installation on the Mac. Display and touch features work independently of Karabiner.
 
 ```bash
 git clone https://github.com/YuukiAS/UUFlow.git
 cd UUFlow
 scripts/uuflow check
-scripts/uuflow install
 ```
 
-The app is installed at `/Applications/UUFlow.app`. macOS Accessibility permission is required to read the current UU Remote controller, move windows, and translate touch input.
+Between sessions, run `scripts/uuflow install`. It closes running instances and installs and opens `/Applications/UUFlow.app`. During migration, the installer removes `/Applications/Snug.app` once the new app starts successfully. Use `scripts/uuflow app` to build only.
+
+## First connection
+
+1. Grant Accessibility access on the Mac. Open UUFlow in the menu bar and choose Settings (设置…) and Screens (屏幕). Reopening the app also takes you to settings.
+2. Select an existing display or add one (添加屏幕…). Choose the device type, orientation and model. Give the display a recognizable name and enable it.
+3. Connect through UU Remote. While connected, find the device in 控制端规则 and assign the display. An unassigned device uses the existing monitor. Give devices distinct names so they don’t share a rule.
+4. Select the named display in UU Remote. Check the UUFlow menu on the Mac to see which display is being streamed. UUFlow remembers the rule by exact device name.
+
+Each connection gets at most one virtual display. If a rule makes it the main display for the session, UUFlow restores the previous main display and arrangement before removing it. It preserves physical display resolution, HiDPI and refresh rate.
+
+### Troubleshooting
+
+- **Only the existing monitor appears.** Check for one matching device name and an enabled display. Bind a renamed device again. Missing or ambiguous names and disabled or deleted displays leave the existing layout in place.
+- **A window is on another display.** On the computer display, open App Library (App 资源库) from the menu bar and choose 放到这块屏 for that window.
+- **Taps land in the wrong place after a change in aspect ratio.** Switch displays in UU Remote and switch back.
+- **The session is waiting to reconnect.** The grace period lasts 15 seconds. During that time, choose 立即结束本次远程 from the menu bar to start restoring windows immediately.
 
 ## Development commands
 
 ```text
-scripts/uuflow check             Full build and test gate
+scripts/uuflow check             Build and run tests
 scripts/uuflow app               Build build/UUFlow.app
 scripts/uuflow install           Safely install and open /Applications/UUFlow.app
 scripts/uuflow dist              Build a locally signed and notarized UUFlow DMG
 scripts/uuflow remote-check uu   Run the UU Remote compatibility check
 ```
 
-Internal Swift targets remain `Snug`, `SnugCore`, and `SnugSystem`. The bundle ID remains `com.zephyr4123.snug`, and compatible data is still read from `~/Library/Application Support/Snug`. These internal names preserve existing permissions, display identities, and user data; they are not the product brand.
+## Permissions and data
 
-UUFlow has no runtime updater. Launching the app does not contact an upstream update feed or download a replacement app.
+UUFlow reads the local UU Remote accessibility interface and streaming logs to identify devices and displays. Accessibility also supports moving windows and touch input. Optional window capture requires screen recording permission. On first launch, UUFlow tries to enable launch at login. Change this in General (通用).
+
+Settings and window recovery records remain in `~/Library/Application Support/Snug`. UUFlow does not check for or download upstream updates at launch. Use `scripts/uuflow remote-check uu` for diagnostics and redact device names and personal data before sharing output. See [Development](docs/development.md) for signing, packaging and migration.
 
 ## Upstream and license
 
-UUFlow is based on [Snug](https://github.com/zephyr4123/snug) and the earlier [UUyc-companion](https://github.com/aoyamashou/UUyc-companion). It remains MIT-licensed; see [LICENSE](LICENSE) for copyright and attribution details.
+UUFlow builds on [Snug](https://github.com/zephyr4123/snug) and the earlier [UUyc-companion](https://github.com/aoyamashou/UUyc-companion). See [LICENSE](LICENSE) for the MIT license, copyright and attribution.

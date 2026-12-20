@@ -18,10 +18,10 @@ final class WindowsController: @unchecked Sendable {
     private let deadline = Pilot.now + 300_000
     private let test: Bool
 
-    init(test: Bool) {
+    init(test: Bool, live: Bool) {
         self.test = test
-        profile = test ? nil : PilotProfile.load()
-        pair = test ? nil : PilotPair(ProcessInfo.processInfo.environment["UUFLOW_PILOT"] ?? "")
+        profile = live && !test ? PilotProfile.load() : nil
+        pair = live && !test ? PilotPair(ProcessInfo.processInfo.environment["UUFLOW_PILOT"] ?? "") : nil
     }
 
     private var isolated: Bool { profile?.executable?.isEmpty != false || pair == nil }
@@ -121,7 +121,8 @@ final class WindowsController: @unchecked Sendable {
         default: drop(.failure)
         }
         present()
-        return (ended || failed) && !pilot.router.draining ? 1 : 0
+        guard !isolated, ended || failed else { return 0 }
+        return pilot.canStopListening(at: Pilot.now, held: uf_down(9) != 0 || uf_down(20) != 0) ? 1 : 0
     }
 
     func run() -> Int32 {
@@ -129,7 +130,7 @@ final class WindowsController: @unchecked Sendable {
         let path = isolated ? "" : (profile?.executable ?? "")
         return title.withCString { name in
             path.withCString { exe in
-                (profile?.focusClass ?? "").withCString { focus in
+                (isolated ? "" : profile?.focusClass ?? "").withCString { focus in
                     uf_run({ kind, vk, flags in controller.process(kind, vk, flags) }, name, exe, focus, test ? 1 : 0)
                 }
             }
@@ -137,7 +138,7 @@ final class WindowsController: @unchecked Sendable {
     }
 }
 
-let arguments = CommandLine.arguments
-guard arguments.count == 1 || (arguments.count == 2 && arguments[1] == "--self-test") else { exit(2) }
-let controller = WindowsController(test: arguments.count == 2)
+let arguments = Array(CommandLine.arguments.dropFirst())
+guard arguments.isEmpty || arguments == ["--self-test"] || arguments == ["--pilot"] else { exit(2) }
+let controller = WindowsController(test: arguments == ["--self-test"], live: arguments == ["--pilot"])
 exit(controller.run())

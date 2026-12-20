@@ -32,11 +32,12 @@ final class ControllerReceiver {
     }
 
     static func enabled(state: AppState) -> ControllerReceiver? {
-        let env = ProcessInfo.processInfo.environment
-        guard let name = env["UUFLOW_RECEIVE_FROM"], !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let pair = PilotPair(env["UUFLOW_PILOT"] ?? ""), state.accessibilityTrusted,
-              CGPreflightPostEventAccess() else { return nil }
-        let rx = ControllerReceiver(pair: pair, expected: name, state: state, input: env["UUFLOW_RECEIVE_INPUT"] == "1")
+        guard let id = Bundle.main.bundleIdentifier else { return nil }
+        let other = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+        guard let config = PilotReceiverConfig(ProcessInfo.processInfo.environment, otherInstance: other),
+              state.accessibilityTrusted, CGPreflightPostEventAccess() else { return nil }
+        let rx = ControllerReceiver(pair: config.pair, expected: config.name, state: state, input: config.allowInput)
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                            eventsOfInterest: mask, callback: Self.callback,

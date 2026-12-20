@@ -2,6 +2,53 @@ import Testing
 @testable import ControllerCore
 
 @Suite struct ReceiverTests {
+    @Test func requireReceiverInputs() {
+        let valid = ["UUFLOW_RECEIVE_FROM": "A B", "UUFLOW_PILOT": "2314"]
+        #expect(PilotReceiverConfig(valid, otherInstance: false)?.name == "A B")
+        #expect(PilotReceiverConfig(valid, otherInstance: true) == nil)
+        #expect(PilotReceiverConfig([:], otherInstance: false) == nil)
+        for (key, value) in [("UUFLOW_RECEIVE_FROM", " "), ("UUFLOW_PILOT", "1233"),
+                             ("UUFLOW_RECEIVE_FROM", "A\n"), ("UUFLOW_RECEIVE_INPUT", "true")] {
+            var invalid = valid
+            invalid[key] = value
+            #expect(PilotReceiverConfig(invalid, otherInstance: false) == nil)
+        }
+        #expect(PilotReceiverConfig(valid, otherInstance: false)?.allowInput == false)
+        var input = valid
+        input["UUFLOW_RECEIVE_INPUT"] = "1"
+        #expect(PilotReceiverConfig(input, otherInstance: false)?.allowInput == true)
+    }
+
+    @Test func missedRelease() {
+        var p = Pilot(platform: .windows)
+        p.observe("A", at: 10)
+        p.choose(from: p.router)
+        _ = p.router.handle(.alt, down: true, at: 20)
+        _ = p.router.handle(.tab, down: true, at: 25)
+        p.invalidate(.failure)
+        let states = [p.canStopListening(at: 30, held: false),
+                      p.canStopListening(at: 5029, held: false),
+                      p.canStopListening(at: 5030, held: true),
+                      p.canStopListening(at: 5031, held: false)]
+        #expect(states == [false, false, false, true])
+        #expect(p.router.handle(.tab, down: false, at: 5040) == .consume)
+        let released = p.canStopListening(at: 5041, held: true)
+        #expect(released)
+    }
+
+    @Test func panelFromAnotherProcess() {
+        for platform in [ShortcutRouter.Platform.mac, .windows] {
+            var previous = Pilot(platform: platform)
+            var current = Pilot(platform: platform)
+            previous.observe("A", at: 1)
+            current.observe("A", at: 1)
+            current.choose(from: previous.router)
+            #expect(current.router.destination == .local)
+            current.choose(from: current.router)
+            #expect(current.router.destination == .remote)
+        }
+    }
+
     @Test func receiveWhileVerifying() throws {
         let pair = try #require(PilotPair("2143"))
         var queue = PilotQueue(pair)

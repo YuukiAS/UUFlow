@@ -3,7 +3,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-static int ready, remote, demo;
+#include <string.h>
+static int ready, remote, demo, reason;
 int32_t uf_focused(void) { abort(); }
 int32_t uf_down(int32_t vk) { abort(); }
 int32_t uf_send(int32_t a, int32_t b) { abort(); }
@@ -12,10 +13,21 @@ void uf_display(int32_t r, int32_t d, int32_t s, const char *label, int32_t why)
     ready = r;
     remote = d;
     demo = s;
+    reason = why;
     assert(!!*label == d);
 }
 int32_t uf_run(UFHandler callback, const char *title, const char *exe, const char *focus, int32_t test) {
-    assert(test && !*title && !*exe);
+    if (getenv("UF_EXPECT_PILOT")) {
+        if (test || strcmp(title, "A") || strcmp(exe, "example") || strcmp(focus, "Example")) return 20;
+        callback(UF_ERROR, 0, 0);
+        if (callback(UF_REFRESH, 0, 0) != 1 || reason != 3 || ready || remote) return 21;
+        callback(UF_CHOICE, 0, 0);
+        if (reason != 3 || remote || ready || demo) return 22;
+        puts("pilot parameters and terminal failure passed");
+        return 0;
+    }
+    if (*title || *exe || *focus) return 20;
+    if (!test) puts("ordinary launch isolated");
     callback(UF_REFRESH, 0, 0);
     assert(!ready && !remote);
     callback(UF_CHOICE, 0, 0);

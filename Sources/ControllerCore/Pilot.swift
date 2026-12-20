@@ -1,6 +1,24 @@
 import Foundation
 import Dispatch
 
+/// 接收入口先拒绝无效配对和第二个主程序，再触及实际工作区。
+public struct PilotReceiverConfig: Sendable {
+    public let pair: PilotPair
+    public let name: String
+    public let allowInput: Bool
+
+    public init?(_ environment: [String: String], otherInstance: Bool) {
+        guard !otherInstance, let name = environment["UUFLOW_RECEIVE_FROM"],
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.count <= 200, name.rangeOfCharacter(from: .controlCharacters) == nil,
+              let pair = PilotPair(environment["UUFLOW_PILOT"] ?? ""),
+              ["0", "1"].contains(environment["UUFLOW_RECEIVE_INPUT"] ?? "0") else { return nil }
+        self.name = name
+        self.pair = pair
+        allowInput = environment["UUFLOW_RECEIVE_INPUT"] == "1"
+    }
+}
+
 /// 仅用于前台限次试验。设备 ID 和用户确认过的操控窗口必须同时匹配。
 public struct PilotProfile: Decodable, Sendable {
     public let deviceId: String
@@ -25,12 +43,20 @@ public struct PilotProfile: Decodable, Sendable {
 public struct Pilot: Sendable {
     public var router: ShortcutRouter
     private var proof: UInt64?
+    private var drainStarted: UInt64?
     public private(set) var count = 0
     public var exhausted: Bool { count >= 4 }
     public static var now: UInt64 { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
 
     public init(platform: ShortcutRouter.Platform) {
         router = ShortcutRouter(platform: platform)
+    }
+
+    /// 终态不再投递，只等待已截获的键松开。漏收松键时用物理状态兜底。
+    public mutating func canStopListening(at now: UInt64, held: @autoclosure () -> Bool) -> Bool {
+        guard router.draining else { return true }
+        guard let start = drainStarted else { drainStarted = now; return false }
+        return now >= start && now - start >= 5000 && !held()
     }
 
     public static func matches(_ data: Data, target: String) -> Bool {

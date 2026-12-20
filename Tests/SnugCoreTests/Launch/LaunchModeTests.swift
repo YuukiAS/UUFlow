@@ -4,6 +4,13 @@ import Testing
 
 @Suite("启动参数 LaunchMode")
 struct LaunchModeTests {
+    @Test func explicitReceiver() throws {
+        let receiver = try LaunchMode.parse(["--receive-pilot"])
+        #expect(receiver != .app)
+        #expect(throws: LaunchModeError.self) { try LaunchMode.parse(["--receive-pilot", "--preview-screens"]) }
+        #expect(throws: LaunchModeError.self) { try LaunchMode.parse(["--pilot"]) }
+    }
+
     @Test("没有参数：正常启动")
     func plain() throws {
         #expect(try LaunchMode.parse([]) == .app)

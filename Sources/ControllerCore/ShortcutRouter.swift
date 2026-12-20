@@ -62,6 +62,7 @@ public struct ShortcutRouter: Sendable {
     private var captured = Set<Key>()
     private var candidate: (key: Key, start: UInt64)?
     private let origin = UUID()
+    func owns(_ snapshot: Self) -> Bool { snapshot.origin == origin }
     private var sequence: UInt64 = 0
     private var delivered: UInt64 = 0
     private var discarded = Set<Key>()

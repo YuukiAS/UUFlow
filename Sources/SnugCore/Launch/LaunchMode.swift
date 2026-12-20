@@ -19,6 +19,7 @@ public enum RenderTarget: String, CaseIterable, Equatable, Sendable {
 
 public enum LaunchMode: Equatable, Sendable {
     case app
+    case receivePilot
     /// 正常启动，但不等远程，直接建出开着的屏（开发自测用：没有手机也能看屏和上面的列表）
     case previewScreens
     /// 只把界面渲染成 PNG
@@ -42,6 +43,7 @@ public enum LaunchMode: Equatable, Sendable {
         """
         用法：UUFlow [模式]
           （无参数）                      正常启动
+          --receive-pilot                 启动真实监控并允许接收本轮控制端试验动作
           --preview-screens               正常启动，不等远程就建出开着的屏（开发自测用）
           --render-<界面> <目录>           把界面渲染成 PNG（界面：\(RenderTarget.allCases.map(\.rawValue).joined(separator: " / "))）
           --dump-remote <远控>             打印从这家远控读到的原始信号与屏幕（远控：\(remotes.joined(separator: " / "))）
@@ -86,6 +88,8 @@ public enum LaunchMode: Equatable, Sendable {
             return .render(target, output: URL(fileURLWithPath: try value()))
         }
         switch flag {
+        case "--receive-pilot":
+            return .receivePilot
         case "--preview-screens":
             return .previewScreens
         case "--dump-remote":

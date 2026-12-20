@@ -14,24 +14,24 @@ final class Monitor {
     private var pid: pid_t?
     private var until: UInt64 = 0
     private var lastSent: UInt64?
-    private var drainUntil: UInt64?
     private var disabled = false
     private var retried = false
     var pilot = Pilot(platform: .mac)
     var sample = false
     var onChange: () -> Void = {}
 
-    init(test: Bool) {
-        profile = test ? nil : PilotProfile.load()
-        pair = test ? nil : PilotPair(ProcessInfo.processInfo.environment["UUFLOW_PILOT"] ?? "")
+    init(live: Bool) {
+        profile = live ? PilotProfile.load() : nil
+        pair = live ? PilotPair(ProcessInfo.processInfo.environment["UUFLOW_PILOT"] ?? "") : nil
     }
 
     var isolated: Bool { profile == nil || pair == nil }
+    var needsRestart: Bool { !isolated && (disabled || pilot.exhausted || Pilot.now >= until) }
     var message: String? {
         if sample { return T.preview }
         if isolated { return retried ? T.recheckFailed : T.idle }
         if disabled { return AXIsProcessTrusted() ? T.unavailable : T.denied }
-        if pilot.exhausted || Pilot.now > until { return T.done }
+        if needsRestart { return T.done }
         if pilot.router.ready, let sent = lastSent, Pilot.now - sent < 2000 { return T.receipt }
         return nil
     }
@@ -45,6 +45,7 @@ final class Monitor {
     }
 
     func action(_ displayed: ShortcutRouter) {
+        guard !needsRestart else { return }
         if !sample { refresh(); retried = true }
         pilot.choose(from: displayed)
         onChange()
@@ -106,16 +107,15 @@ final class Monitor {
     }
 
     func refresh() {
-        guard let profile, let tap, !disabled else { return }
-        if Pilot.now > until || pilot.exhausted {
-            drop(.ended)
-            if drainUntil == nil { drainUntil = Pilot.now + 5000 }
-            if pilot.router.draining, Pilot.now < (drainUntil ?? 0) || CGEventSource.keyState(.hidSystemState, key: 48) { return }
+        guard let profile, let tap else { return }
+        if needsRestart {
+            drop(disabled ? .failure : .ended)
+            guard pilot.canStopListening(at: Pilot.now, held: CGEventSource.keyState(.hidSystemState, key: 48)) else { return }
             CFMachPortInvalidate(tap)
             self.tap = nil
             return
         }
-        guard CGEvent.tapIsEnabled(tap: tap), AXIsProcessTrusted() else { return fail() }
+        guard CGEvent.tapIsEnabled(tap: tap), AXIsProcessTrusted() else { return tapFailed() }
         guard let (owner, current) = focused() else { return drop(.lostFocus) }
         if let window, owner != pid || !CFEqual(current, window) { drop(.lostFocus) }
         window = current
@@ -132,9 +132,14 @@ final class Monitor {
         pilot.observe(profile.label, at: Pilot.now, measured: result.measured, held: held)
     }
 
-    private func fail() {
+    // 投递失败后依旧需要接住本次 Tab 的重复和松开，下一拍由 refresh 决定何时撤销监听。
+    private func stopSending() {
         drop(.failure)
         disabled = true
+    }
+
+    private func tapFailed() {
+        stopSending()
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
     }
@@ -159,7 +164,7 @@ final class Monitor {
         let flags = event.flags
         let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
         let consumed = MainActor.assumeIsolated {
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { owner.fail(); return false }
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { owner.tapFailed(); return false }
             if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown || type == .scrollWheel {
                 owner.pilot.router.cancelTap()
                 return false
@@ -188,15 +193,15 @@ final class Monitor {
         case .send(let request):
             guard flags.contains(.maskAlternate), flags.intersection([.maskControl, .maskCommand, .maskShift]).isEmpty,
                   let pair, let pid, let code = pilot.consume(request, focused: sameWindow(), at: Pilot.now) else {
-                drop(.failure)
+                stopSending()
                 return true
             }
             let slot = pilot.count - 1
             for index in pair.keys(code) {
                 let raw: [CGKeyCode] = [105, 107, 113, 106, 64, 79, 80, 90]
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let press = CGEvent(keyboardEventSource: nil, virtualKey: raw[index - 13], keyDown: true),
+                guard sameWindow(), let press = CGEvent(keyboardEventSource: nil, virtualKey: raw[index - 13], keyDown: true),
                       let lift = CGEvent(keyboardEventSource: nil, virtualKey: raw[index - 13], keyDown: false) else {
-                    fail()
+                    stopSending()
                     return true
                 }
                 press.flags = []

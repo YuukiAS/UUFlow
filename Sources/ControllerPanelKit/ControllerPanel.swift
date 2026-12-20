@@ -35,6 +35,7 @@ package enum ControllerText {
     package static let toRemote = "切到远端 Mac"
     package static let toLocal = "回到本机"
     package static let check = "重新确认，保持本机"
+    package static let restart = "请退出后重新打开"
     package static let unknown = "待确认"
     package static let mac = "Mac 布局"
     package static let key = "Control"
@@ -67,11 +68,12 @@ package struct ControllerPanel: View {
     let reasonText: String?
     let actionHandler: (() -> Void)?
     let trial: Bool
+    let needsRestart: Bool
 
     package init(router: ShortcutRouter, device: String, display: String?, mapping: String?,
                  recheck: @escaping () -> String? = { nil }, sizeFactor: CGFloat = 1,
                  failed: Bool = false, chord: Bool = false, reasonText: String? = nil,
-                 trial: Bool = false, actionHandler: (() -> Void)? = nil) {
+                 trial: Bool = false, needsRestart: Bool = false, actionHandler: (() -> Void)? = nil) {
         _router = State(initialValue: router)
         self.device = device
         self.display = display
@@ -82,6 +84,7 @@ package struct ControllerPanel: View {
         _chord = State(initialValue: chord)
         self.reasonText = reasonText
         self.trial = trial
+        self.needsRestart = needsRestart
         self.actionHandler = actionHandler
     }
 
@@ -102,7 +105,7 @@ package struct ControllerPanel: View {
     }
 
     private var action: String {
-        router.ready ? (remote ? TextKey.toLocal : TextKey.toRemote) : TextKey.check
+        needsRestart ? TextKey.restart : router.ready ? (remote ? TextKey.toLocal : TextKey.toRemote) : TextKey.check
     }
 
     package var body: some View {
@@ -170,6 +173,7 @@ package struct ControllerPanel: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(needsRestart)
             .accessibilityLabel(action)
             .padding(.horizontal, 16)
             .frame(maxHeight: .infinity)

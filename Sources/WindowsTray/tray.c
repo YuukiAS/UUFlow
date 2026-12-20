@@ -221,7 +221,9 @@ void uf_display(int32_t ready, int32_t remote, int32_t demo, const char *name, i
         int caps = GetKeyState(VK_CAPITAL) & 1;
         if (localCaps != caps) { localCaps = caps; text(line[12], caps ? L"开启" : L"关闭"); }
     }
-    text(change, !ready ? L"重新确认，保持本机" : remote ? L"Control    回到本机" : L"Control    切到远端 Mac");
+    BOOL ended = reason == 3 || reason == 4;
+    EnableWindow(change, !ended);
+    text(change, ended ? L"请退出后重新打开" : !ready ? L"重新确认，保持本机" : remote ? L"Control    回到本机" : L"Control    切到远端 Mac");
     if (sample) text(sample, demo ? L"结束隔离试用" : L"开始隔离试用");
     const wchar_t *tip = demo ? L"UUFlow Controller    隔离试用" :
                          remote ? L"UUFlow Controller    远端" : L"UUFlow Controller    本机";

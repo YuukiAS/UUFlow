@@ -38,11 +38,11 @@ case .setMode(let display, let target):
     Log.info("切屏幕 #\(display) 到 \(target)：\(outcome)")
     Log.flush()
     exit(outcome == .switched ? 0 : 1)
-case .app, .previewScreens:
+case .app, .previewScreens, .receivePilot:
     let paths = SnugPaths.standard
     Log.setSink(FileLogSink(url: paths.logFile))
     let app = NSApplication.shared
-    let delegate = MainActor.assumeIsolated { AppDelegate(paths: paths, preview: mode == .previewScreens) }
+    let delegate = MainActor.assumeIsolated { AppDelegate(paths: paths, mode: mode) }
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     app.run()

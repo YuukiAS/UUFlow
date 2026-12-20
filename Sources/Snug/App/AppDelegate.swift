@@ -16,8 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 这次是开机自启（登录项拉起的），不是用户亲手打开的
     private var launchedAtLogin = false
 
-    init(paths: SnugPaths, preview: Bool) {
-        controller = AppController(paths: paths, preview: preview)
+    init(paths: SnugPaths, mode: LaunchMode) {
+        controller = AppController(paths: paths, mode: mode)
         router = WindowRouter(controller: controller)
         quitFlow = QuitFlow(controller: controller)
         super.init()

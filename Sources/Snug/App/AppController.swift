@@ -13,7 +13,7 @@ final class AppController: Sendable {
     /// 每隔这么久核对一次各块屏上的窗口还在不在
     static let verifyInterval: TimeInterval = 2
 
-    let state = AppState()
+    let state: AppState
     let desks: DeskSet
     /// App 资源库的统一数据源（手机、平板屏和电脑屏的资源库共用）。界面碰得到的系统入口只有 desks 和它
     let catalog: AppCatalog
@@ -45,8 +45,18 @@ final class AppController: Sendable {
     /// 单调时钟的起点：系统改时间不会让「已经过了多久」算错
     private let anchor = (date: Date(), uptime: ProcessInfo.processInfo.systemUptime)
 
-    init(paths: SnugPaths, preview: Bool = false) {
-        self.preview = preview
+    init(paths: SnugPaths, mode: LaunchMode = .app) {
+        preview = mode == .previewScreens
+        let initialState = AppState()
+        state = initialState
+        if mode == .receivePilot {
+            initialState.accessibilityTrusted = AX.isTrusted
+            guard let receiver = ControllerReceiver.enabled(state: initialState) else {
+                FileHandle.standardError.write(Data("未启动接收试验。请确认使用单个应用实例，核对本轮配对和已有权限。\n".utf8))
+                exit(3)
+            }
+            self.receiver = receiver
+        }
         keyboardOutput = KeyboardOutput(paths: paths)
         store = ConfigStore(url: paths.config)
         let devices = Self.loadDevices()
@@ -119,7 +129,6 @@ final class AppController: Sendable {
         watcher.start()
         self.watcher = watcher
         remotes.forEach { $0.start() }
-        if !preview { receiver = ControllerReceiver.enabled(state: state) }
         if state.accessibilityTrusted { desks.recover() }
         let timer = Timer(timeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }

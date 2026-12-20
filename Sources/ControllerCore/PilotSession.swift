@@ -40,7 +40,7 @@ public struct InputPair {
 
 extension Pilot {
     public mutating func choose(from displayed: ShortcutRouter) {
-        guard displayed.ready, router.ready, displayed.generation == router.generation,
+        guard router.owns(displayed), displayed.ready, router.ready, displayed.generation == router.generation,
               displayed.target == router.target, displayed.destination == router.destination else { return }
         router.select(displayed.destination == .local ? .remote : .local)
     }

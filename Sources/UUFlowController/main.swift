@@ -13,8 +13,12 @@ final class Tray: NSObject, NSApplicationDelegate {
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 350),
                                 styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
 
-    init(test: Bool) {
-        monitor = Monitor(test: test)
+    enum Mode { case standard, trial, menuTest, pilot }
+    private let mode: Mode
+
+    init(mode: Mode) {
+        self.mode = mode
+        monitor = Monitor(live: mode == .pilot)
         super.init()
         panel.level = .popUpMenu
         panel.isReleasedWhenClosed = false
@@ -24,7 +28,7 @@ final class Tray: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.yuukias.uuflow.controller").count <= 1
-        else { NSApp.terminate(nil); return }
+        else { exit(3) }
         let entry = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item = entry
         entry.button?.target = self
@@ -38,6 +42,12 @@ final class Tray: NSObject, NSApplicationDelegate {
         }
         monitor.start()
         update(force: true)
+        if mode == .menuTest {
+            DispatchQueue.main.async { self.checkMenu() }
+            return
+        }
+        if mode == .trial { showPanel() }
+        guard !monitor.isolated else { return }
         let clock = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.monitor.refresh()
@@ -50,10 +60,43 @@ final class Tray: NSObject, NSApplicationDelegate {
 
     @objc private func toggle() {
         if panel.isVisible { panel.orderOut(nil); return }
-        guard let button = item?.button, let parent = button.window, let screen = parent.screen else { return }
-        let x = min(screen.visibleFrame.maxX - panel.frame.width, max(screen.visibleFrame.minX, parent.frame.midX - 172))
-        panel.setFrameTopLeftPoint(NSPoint(x: x, y: parent.frame.minY - 3))
+        showPanel()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if item != nil { showPanel() }
+        return false
+    }
+
+    private func showPanel() {
+        monitor.refresh()
+        update()
+        if let parent = item?.button?.window, let screen = parent.screen,
+           parent.frame.intersects(screen.frame) {
+            let bounds = screen.visibleFrame
+            let x = min(bounds.maxX - panel.frame.width, max(bounds.minX, parent.frame.midX - panel.frame.width / 2))
+            let top = min(bounds.maxY, max(bounds.minY + panel.frame.height, parent.frame.minY - 3))
+            panel.setFrameTopLeftPoint(NSPoint(x: x, y: top))
+        } else {
+            panel.center()
+        }
         panel.orderFrontRegardless()
+    }
+
+    // 在自己的应用内走真实菜单按钮的 target/action，不生成全局鼠标或键盘事件。
+    private func checkMenu() -> Never {
+        guard monitor.isolated, let button = item?.button, !panel.isVisible else { exit(4) }
+        for visible in [true, false, true, false] {
+            button.performClick(nil)
+            guard panel.isVisible == visible else { exit(5) }
+        }
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        guard panel.isVisible, let screen = panel.screen,
+              screen.visibleFrame.contains(panel.frame), monitor.pilot.router.destination == .local,
+              !monitor.pilot.router.ready, button.title == T.local else { exit(6) }
+        panel.orderOut(nil)
+        print("isolated status item: open, hide, reopen, hide, application reopen; local")
+        exit(0)
     }
 
     private func update(force: Bool = false) {
@@ -67,7 +110,11 @@ final class Tray: NSObject, NSApplicationDelegate {
         panel.contentView = NSHostingView(rootView: VStack(spacing: 0) {
             ControllerPanel(router: router, device: self.monitor.isolated ? T.macDevice : (Host.current().localizedName ?? T.local),
                             display: nil, mapping: nil, reasonText: text, trial: sample,
-                            actionHandler: { [weak self] in self?.monitor.action(router) })
+                            needsRestart: monitor.needsRestart,
+                            actionHandler: { [weak self] in
+                                guard let self, self.panel.isVisible else { return }
+                                self.monitor.action(router)
+                            })
                 .frame(width: 344, height: 306)
             Divider()
             HStack {
@@ -109,11 +156,18 @@ let app = NSApplication.shared
 let args = CommandLine.arguments
 if args.count == 3, args[1] == "--self-test" {
     app.setActivationPolicy(.prohibited)
-    try Tray(test: true).exercise(URL(fileURLWithPath: args[2]))
+    try Tray(mode: .standard).exercise(URL(fileURLWithPath: args[2]))
     exit(0)
 }
-guard args.dropFirst().allSatisfy({ $0.hasPrefix("-psn_") }) else { exit(2) }
-let tray = Tray(test: false)
+let mode: Tray.Mode
+switch Array(args.dropFirst()) {
+case ["--trial"]: mode = .trial
+case ["--trial", "--self-test"]: mode = .menuTest
+case ["--pilot"]: mode = .pilot
+case let rest where rest.allSatisfy({ $0.hasPrefix("-psn_") }): mode = .standard
+default: exit(2)
+}
+let tray = Tray(mode: mode)
 app.setActivationPolicy(.accessory)
 app.delegate = tray
 app.run()

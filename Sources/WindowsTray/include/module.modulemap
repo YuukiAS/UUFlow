@@ -1,0 +1,4 @@
+module WindowsTray {
+    header "WindowsTray.h"
+    export *
+}

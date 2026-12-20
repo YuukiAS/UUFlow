@@ -8,7 +8,18 @@ let controller: [Target] = [
 ]
 
 #if os(Windows)
-let package = Package(name: "Controller", targets: controller)
+let package = Package(
+    name: "Controller",
+    products: [.executable(name: "UUFlowTray", targets: ["WindowsController"])],
+    targets: controller + [
+        .target(name: "WindowsTray", linkerSettings: [
+            .linkedLibrary("user32"), .linkedLibrary("gdi32"), .linkedLibrary("shell32"),
+            .linkedLibrary("advapi32"), .linkedLibrary("dwmapi")
+        ]),
+        .executableTarget(name: "WindowsController", dependencies: ["WindowsTray", "ControllerCore"],
+                          linkerSettings: [.unsafeFlags(["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup"])]),
+    ]
+)
 #else
 let package = Package(
     name: "Snug",

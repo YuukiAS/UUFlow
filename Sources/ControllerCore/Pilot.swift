@@ -8,6 +8,7 @@ public struct PilotProfile: Decodable, Sendable {
     public let controlling: Bool
     public let label: String
     public let executable: String?
+    public let focusClass: String?
 
     public static func load() -> Self? {
         guard let file = ProcessInfo.processInfo.environment["UUFLOW_CONTROLLER_PROFILE"],

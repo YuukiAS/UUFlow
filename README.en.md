@@ -4,7 +4,7 @@ When you access a Mac from your phone, you can expand one window to fill the scr
 
 UUFlow is a third-party macOS menu bar app. UU Remote handles the connection and video. UUFlow creates a display on the Mac, moves windows and restores the layout when the session ends. For now, install from source. There is no public binary release.
 
-[中文](README.md)　[日本語](README.ja.md)　[Development](docs/development.md)　[How it works](docs/how-it-works.md)
+[中文](README.md)　[Development](docs/development.md)　[How it works](docs/how-it-works.md)
 
 ## Choose a display
 

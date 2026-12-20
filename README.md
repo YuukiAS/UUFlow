@@ -4,7 +4,7 @@
 
 UUFlow 是第三方 macOS 菜单栏应用。UU远程 负责连接和传输画面，UUFlow 在 Mac 上创建专属屏、移动窗口，结束后恢复原有布局。目前从源码安装，尚无公开的二进制发行版。
 
-[English](README.en.md)　[日本語](README.ja.md)　[开发文档](docs/development.md)　[工作原理](docs/how-it-works.md)
+[English](README.en.md)　[开发文档](docs/development.md)　[工作原理](docs/how-it-works.md)
 
 ## 选哪种屏幕
 

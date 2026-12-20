@@ -15,6 +15,12 @@ struct LaunchModeTests {
         #expect(try LaunchMode.parse(["-AppleLanguages", "(zh-Hans)"]) == .app)
     }
 
+    @Test func controllerRenderOnly() throws {
+        let mode = try LaunchMode.parse(["--render-controller", "/tmp/out"])
+        guard case let .render(target, _) = mode else { Issue.record("必须是隔离渲染入口"); return }
+        #expect(target.rawValue == "controller")
+    }
+
     @Test("每种界面都有 --render-<界面> <目录>")
     func renders() throws {
         let out = URL(fileURLWithPath: "/tmp/out")

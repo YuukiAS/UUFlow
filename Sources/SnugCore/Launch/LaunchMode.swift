@@ -13,6 +13,8 @@ public enum RenderTarget: String, CaseIterable, Equatable, Sendable {
     case screens
     /// 电脑屏的 App 资源库窗口
     case library
+    /// 控制端的合成面板，不注册键盘监听
+    case controller
 }
 
 public enum LaunchMode: Equatable, Sendable {

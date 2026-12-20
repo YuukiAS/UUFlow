@@ -26,6 +26,7 @@ enum RenderSamples {
         case .menu: menu
         case .screens: screens
         case .library: library
+        case .controller: controller
         }
     }
 

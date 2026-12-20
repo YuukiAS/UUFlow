@@ -3,7 +3,7 @@ import Foundation
 /// 只处理隔离输入。生产端尚未注册任何系统热键、监听器或通信通道。
 public struct ShortcutRouter: Sendable {
     public enum Key: Hashable, Sendable {
-        case leftControl, rightControl, alt, tab, other(UInt16)
+        case leftControl, rightControl, alt, tab, capsLock, other(UInt16)
     }
     public enum Reason: CaseIterable, Sendable {
         case lostFocus, ended, untrusted, failure
@@ -12,7 +12,7 @@ public struct ShortcutRouter: Sendable {
         case local, remote
     }
     public enum Intent: Equatable, Sendable {
-        case switchApplication
+        case switchApplication, switchInputSource
     }
     public struct Request: Equatable, Sendable {
         fileprivate let origin: UUID
@@ -32,7 +32,30 @@ public struct ShortcutRouter: Sendable {
     public private(set) var target: String?
     public private(set) var generation: UInt64 = 0
     public var ready: Bool { target != nil && reason == nil }
-    public init() {}
+    public enum Platform: Sendable { case mac, windows }
+    public let platform: Platform
+    public init(platform: Platform = .mac) { self.platform = platform }
+    public private(set) var localCaps: Bool?
+    public mutating func observeLocalCaps(_ value: Bool) { localCaps = value }
+    private var awaiting: (request: Request, tick: UInt64, accepted: Bool)?
+    private var report: (value: String, tick: UInt64)?
+    private static let reportLifetime: UInt64 = 5000
+
+    public func inputSource(at tick: UInt64) -> String? {
+        guard let report, tick >= report.tick, tick - report.tick <= Self.reportLifetime else { return nil }
+        return report.value
+    }
+
+    /// 调用方必须先核实回报来源。只接受当前轮次最后一次已交付请求的返回值。
+    public mutating func recordSource(_ value: String, for request: Request, at tick: UInt64) -> Bool {
+        guard let pending = awaiting, pending.request == request, pending.accepted,
+              tick >= pending.tick, tick - pending.tick <= Self.reportLifetime,
+              value.count <= 128, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              value.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+        awaiting = nil
+        report = (value, tick)
+        return true
+    }
 
     // 按下与松开使用同一个单调毫秒时钟。500 是隔离验证的边界，待控制端实测。
     private var held = Set<Key>()
@@ -56,6 +79,8 @@ public struct ShortcutRouter: Sendable {
     }
 
     public mutating func reset(_ why: Reason) {
+        awaiting = nil
+        report = nil
         generation &+= 1
         target = nil
         destination = .local
@@ -70,6 +95,8 @@ public struct ShortcutRouter: Sendable {
     public mutating func select(_ choice: Destination) {
         candidate = nil
         guard ready, choice != destination else { return }
+        awaiting = nil
+        report = nil
         generation &+= 1
         destination = choice
     }
@@ -90,8 +117,14 @@ public struct ShortcutRouter: Sendable {
             candidate = nil
             let alone = held.isEmpty
             let altOnly = held == [.alt]
+            // 按键归属从按下延续到松开。期间从面板切换去向也不能截走另一端的松开。
             guard held.insert(key).inserted, !repeating else {
                 return captured.contains(key) ? .consume : .pass
+            }
+            if platform == .windows, destination == .remote, key == .capsLock {
+                captured.insert(key)
+                if alone { candidate = (key, tick) }
+                return .consume
             }
             if alone && (key == .leftControl || key == .rightControl) {
                 candidate = (key, tick)
@@ -107,6 +140,14 @@ public struct ShortcutRouter: Sendable {
         candidate = nil
         if held.remove(key) != nil, held.isEmpty, !repeating, let pending, pending.key == key,
            tick >= pending.start, tick - pending.start < 500 {
+            if key == .capsLock {
+                let decision = send(.switchInputSource)
+                if case let .send(request) = decision {
+                    report = nil
+                    awaiting = (request, tick, false)
+                }
+                return decision
+            }
             select(destination == .local ? .remote : .local)
         }
         return consumed ? .consume : .pass
@@ -122,6 +163,7 @@ public struct ShortcutRouter: Sendable {
     public mutating func acceptOnce(_ request: Request) -> Bool {
         guard ready, destination == .remote, request.generation == generation, request.target == target,
               request.origin == origin, request.sequence > delivered, request.sequence <= sequence else { return false }
+        if awaiting?.request == request { awaiting?.accepted = true }
         delivered = request.sequence
         return true
     }

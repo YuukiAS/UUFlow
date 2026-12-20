@@ -3,6 +3,13 @@ import SwiftUI
 import ControllerCore
 
 enum ControllerText {
+    static let retainedWindows = "沿用 Windows 布局"
+    static let source = "远端输入源"
+    static let uppercase = "本机大写"
+    static let enabled = "开启"
+    static let disabled = "关闭"
+    static let pc = "ThinkPad"
+    static let windows = "Windows 布局"
     static let title = "UUFlow Controller"
     static let route = "系统快捷键去向"
     static let local = "本机"
@@ -42,6 +49,7 @@ struct ControllerPanel: View {
     let mapping: String?
     let recheck: () -> String?
     var sizeFactor: CGFloat = 1
+    var sampleTick: UInt64 = 0
     @State var failed = false
     @State var chord = false
 
@@ -95,6 +103,12 @@ struct ControllerPanel: View {
             detail(TextKey.display, display)
             Divider().padding(.horizontal, 20)
             detail(TextKey.mapping, mapping)
+            if router.platform == .windows {
+                Divider().padding(.horizontal, 20)
+                detail(TextKey.source, router.inputSource(at: sampleTick))
+                Divider().padding(.horizontal, 20)
+                detail(TextKey.uppercase, router.localCaps.map { $0 ? TextKey.enabled : TextKey.disabled })
+            }
             Divider()
             Button {
                 failed = false
@@ -151,36 +165,45 @@ struct ControllerPanel: View {
 
 extension RenderSamples {
     static var controller: [RenderSample] {
+        controllerSamples(windows: false) + controllerSamples(windows: true)
+    }
+
+    private static func controllerSamples(windows: Bool) -> [RenderSample] {
         typealias T = ControllerText
-        let states: [(String, ShortcutRouter.Reason?, Bool)] = [
+        var states: [(String, ShortcutRouter.Reason?, Bool)] = [
             ("local", nil, false), ("remote", nil, true), ("lost", .lostFocus, false),
             ("unknown", .untrusted, false), ("ended", .ended, false), ("failed", .failure, false),
             ("long", nil, true), ("bypass", nil, true), ("held", nil, true), ("other", nil, true),
             ("off", nil, false), ("chord", nil, true), ("large", nil, true), ("retry", .untrusted, false),
         ]
+        if windows {
+            states += [("caps-on", nil, true), ("caps-unknown", nil, true), ("lost-on", .lostFocus, false)]
+        }
+        let height: CGFloat = windows ? 386 : 306
         return states.flatMap { tag, reason, remote in
             [false, true].map { dark in
-                let name = "neo-" + tag + (dark ? "-dark" : "")
-                return RenderSample(name: name, dark: dark, size: CGSize(width: 344, height: 306)) {
-                    var example = ShortcutRouter()
+                let name = (windows ? "thinkpad-" : "neo-") + tag + (dark ? "-dark" : "")
+                return RenderSample(name: name, dark: dark, size: CGSize(width: 344, height: height)) {
+                    var example = ShortcutRouter(platform: windows ? .windows : .mac)
+                    if windows && tag != "caps-unknown" { example.observeLocalCaps(tag.hasSuffix("-on")) }
                     let target = tag == "long" ? String(repeating: T.sample, count: 6) : T.sample
                     example.confirm(target)
                     if remote { example.select(.remote) }
                     if let reason { example.reset(reason) }
                     let showDetails = reason == nil || reason == .lostFocus
                     let layout = switch tag {
-                    case "held": T.retained
-                    case "other": T.winLayout
+                    case "held": windows ? T.retainedWindows : T.retained
+                    case "other": windows ? T.mac : T.winLayout
                     case "off": T.disabledMapping
-                    default: T.mac
+                    default: windows ? T.windows : T.mac
                     }
-                    return AnyView(ControllerPanel(router: example, device: T.neo,
+                    return AnyView(ControllerPanel(router: example, device: windows ? T.pc : T.neo,
                                                    display: showDetails ? (tag == "bypass" ? T.original : T.screen) : nil,
                                                    mapping: showDetails ? layout : nil,
                                                    recheck: { tag == "retry" ? nil : target },
                                                    sizeFactor: tag == "large" ? 1.2 : 1,
                                                    failed: tag == "retry", chord: tag == "chord")
-                        .frame(width: 344, height: 306))
+                        .frame(width: 344, height: height))
                 }
             }
         }

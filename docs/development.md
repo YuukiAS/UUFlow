@@ -6,11 +6,13 @@
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `scripts/uuflow check` | 检查远控适配层边界，构建全部目标，运行全部 Swift 与 Python 测试 |
+| `scripts/uuflow check` | 在 Mac 检查远控适配层边界，构建本平台目标，运行 Swift 与 Python 测试 |
 | `scripts/uuflow app` | 生成并签名通用二进制 `build/UUFlow.app` |
 | `scripts/uuflow install` | 构建后安全迁移至 `/Applications/UUFlow.app`，确认新进程启动后才移除旧 `/Applications/Snug.app` |
 | `scripts/uuflow dist` | 使用 Developer ID 与公证配置生成 `dist/<版本>/UUFlow-<版本>.dmg` |
 | `scripts/uuflow remote-check uu [小时]` | UU远程 兼容自检，默认回看 4 小时，最多 72 小时 |
+
+[主程序与键盘助手联调](trial.md)包括独立试用包、跨仓库状态回读和真机计时。[控制端试验](controller.md)单独构建 Mac 菜单栏和 Windows 托盘程序。
 
 环境要求为 Xcode 与 Swift 6。版本号唯一来源是仓库根目录 `VERSION`。
 

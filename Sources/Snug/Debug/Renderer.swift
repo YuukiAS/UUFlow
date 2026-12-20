@@ -77,6 +77,7 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func markWelcomed() {}
     func quitLegacyApp() {}
     func endSessionNow() {}
+    func returnToTouch(_ id: ScreenID) {}
     func quit() {}
     func setScreenshot(_ on: Bool) {}
     func pull(_ window: WindowInfo) {}
@@ -87,6 +88,8 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func close(_ window: WindowInfo) {}
     func dismissNotice() {}
     func showList() {}
+    func fold(_ folded: Bool) {}
+    func useDesktop() {}
     func returnToPlaced() {}
     func putBack() {}
     func putBack(_ window: WindowKey) {}

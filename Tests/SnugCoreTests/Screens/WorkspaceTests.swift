@@ -1,0 +1,316 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import SnugCore
+
+@MainActor
+@Suite("工作区按窗口保留原位")
+struct WorkspaceTests {
+    let service = WindowInfo(key: WindowKey(pid: 10, id: 17), app: "Ghostty", bundleID: ghostty.bundleID, title: "Service")
+
+    @Test func handoffDuringList() async throws {
+        let rig = try Rig()
+        let app = rig.apps.run(AppInfo(bundleID: "app", name: "Example", path: nil), pid: 10, windows: [ghostty])
+        rig.set.setSessionWishes([rig.desk.wish], owner: "one", controllers: ["A"])
+        await rig.set.idle()
+        rig.windows.beforeList.withLock { hook in
+            hook = { [weak rig] in
+                guard let rig else { return }
+                rig.set.setSessionWishes([rig.desk.wish], owner: "one", controllers: ["B"])
+            }
+        }
+        rig.desk.newWindow(app)
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains("newwin 10"))
+    }
+
+    @Test func handoffWithQueuedClose() async throws {
+        let rig = try Rig()
+        func send(_ name: String) {
+            rig.set.setSessionWishes([rig.desk.wish], owner: "one", controllers: [name])
+        }
+        send("A")
+        await rig.set.idle()
+        await rig.pull(finder)
+        rig.windows.onClose(finder.key, .asks(after: 4, save: false))
+        rig.set.close(finder, from: .phone)
+        send("B")
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains("close 8"))
+        #expect(rig.set.state.desks[.phone]?.recent.isEmpty == true)
+        #expect(rig.set.state.closing.isEmpty)
+    }
+
+    @Test func tabletStableWhileSwitching() async throws {
+        let rig = try Rig()
+        let pad = ScreenFit(device: DeviceScreen(width: 1640, height: 2360, points: 820), kind: .tablet, orientation: .portrait)
+        rig.set.setWishes([ScreenWish(id: .phone, spec: phoneSpec, fit: pad, behavior: .touchScreen)])
+        await rig.set.idle()
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        let windows = [ghostty, finder, service, notes, safari]
+        for w in windows + [ghostty] { await rig.pull(w) }
+        #expect(rig.set.state.desks[.phone]?.recent == windows)
+    }
+
+    @Test func closeInactiveAfterReconnect() async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(ghostty)
+        await rig.pull(finder)
+        await send([])
+        await send(["A"])
+        #expect(rig.set.state.desks[.phone]?.recent.count == 2)
+        rig.windows.vanish(ghostty.key)
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.set.state.desks[.phone]?.recent == [finder])
+    }
+
+    @Test func incompleteRestore() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        for w in [finder, safari, notes] { await rig.pull(w) }
+        rig.windows.setMinSize(finder.key, width: finderHome.width + 200)
+        rig.windows.refuseStateChange(true)
+        await rig.set.shutdown()
+        #expect(PlacedRecords(paths: rig.paths).screens().count == 3)
+        rig.windows.setMinSize(finder.key)
+        rig.windows.refuseStateChange(false)
+        rig.set.recover()
+        await rig.set.idle()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        #expect(rig.windows.window(safari.key)?.fullScreen == true)
+        #expect(rig.windows.window(notes.key)?.minimized == true)
+        #expect(PlacedRecords(paths: rig.paths).screens().isEmpty)
+    }
+
+    @Test func rapidHandoff() async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+        }
+        send(["A"])
+        await rig.set.idle()
+        await rig.pull(ghostty)
+        send(["B"])
+        send([])
+        send(["B"])
+        await rig.set.idle()
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.set.state.desks[.phone]?.recent.isEmpty == true)
+        rig.set.dismissScreen(.phone)
+        await rig.set.idle()
+        send(["C"])
+        await rig.set.idle()
+        #expect(rig.set.state.desks[.phone]?.display != nil)
+    }
+
+    @Test func rejoinMinimizedAndDifferentZoom() async throws {
+        let rig = try Rig()
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        func send(_ names: [String]) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(ghostty)
+        await rig.pull(service)
+        rig.desk.zoom(by: 1)
+        await rig.desk.idle()
+        await rig.pull(notes)
+        await send([])
+        await send(["A"])
+        #expect(rig.desk.state.placed?.window.key == notes.key)
+        await rig.pull(ghostty)
+        #expect(rig.desk.state.placed?.zoom == 2)
+        await rig.pull(service)
+        #expect(rig.desk.state.placed?.zoom == 3)
+    }
+
+    @Test func ignoredRestoreRetainsRecord() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.pull(finder)
+        rig.windows.ignoreMoves()
+        await rig.set.shutdown()
+        #expect(PlacedRecords(paths: rig.paths).screens().count == 2)
+        rig.windows.ignoreMoves(false)
+        rig.set.recover()
+        await rig.set.idle()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+    }
+
+    @Test func focusFailureIsNotSelection() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.pull(finder)
+        rig.windows.refuseFocus(ghostty.key)
+        await rig.pull(ghostty)
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(rig.desk.state.notice == .windowUnresponsive(app: ghostty.app))
+        #expect(rig.journal.all.last == "focus 8")
+    }
+
+    @Test func partialCatalog() {
+        let app = AppInfo(bundleID: "one", name: "A", path: nil)
+        let first = RunningApp(pid: 1, app: app, windows: [])
+        let second = RunningApp(pid: 2, app: app, windows: [])
+        let newer = RunningApp(pid: 1, app: AppInfo(bundleID: "other", name: "B", path: nil), windows: [])
+        #expect(AppList.missing([first, second], confirmed: [first]) == [second])
+        #expect(AppList.missing([first, second], confirmed: [second, first]).isEmpty)
+        #expect(AppList.missing([newer, second], confirmed: [first, second]) == [newer])
+    }
+
+    @Test func actualFitToDevice() {
+        let profile = DeviceScreen(width: 640, height: 1334, points: 320)
+        let phone = ScreenFit(device: profile, kind: .phone, orientation: .landscape)
+        for w in [phone.baseWidth, phone.widths.last!] {
+            let placement = phone.navigation(screen: phone.size(width: w), folded: false)
+            #expect(abs(placement.width / placement.scale - 132) < 1)
+            #expect(placement.scale >= 1)
+        }
+        let pad = ScreenFit(device: DeviceScreen(width: 1640, height: 2360, points: 820), kind: .tablet, orientation: .portrait)
+        #expect(pad.navigation(screen: pad.size(width: pad.baseWidth), folded: true).width > 0)
+        #expect(ScreenFit.standard.navigation(screen: CGSize(width:540,height:950), folded: false).width == 0)
+    }
+
+    @Test func geometry() {
+        for (width, height, expected) in [(915,412,156), (844,390,156), (667,320,132), (740,371,156), (745,370,132)] {
+            let size = CGSize(width: width, height: height)
+            #expect(ScreenFit.railWidth(screen: size, folded: false) == CGFloat(expected))
+            #expect(ScreenFit.railWidth(screen: size, folded: true) == 78)
+        }
+        #expect(ScreenFit.railWidth(screen: CGSize(width: 390, height: 844), folded: false) == 0)
+    }
+
+    @Test func confirmedResumeAndIsolation() async throws {
+        let rig = try Rig()
+        func send(_ names: [String], _ owner: String = "one") async {
+            rig.set.setSessionWishes(names.count == 1 ? [rig.desk.wish] : [], owner: owner, controllers: names)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(finder)
+        await rig.pull(ghostty)
+        await send([])
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        await send(["A"])
+        #expect(rig.desk.state.placed?.window == ghostty)
+        #expect(rig.set.state.desks[.phone]?.recent.count == 2)
+        await send(["B"])
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.set.state.desks[.phone]?.recent.isEmpty == true)
+        await rig.pull(ghostty)
+        await send(["B"], "other")
+        #expect(rig.desk.state.placed == nil)
+        await rig.pull(finder)
+        await send([])
+        rig.timeline.advance(16)
+        await send(["B"], "other")
+        #expect(rig.desk.state.placed == nil)
+        await rig.pull(ghostty)
+        rig.set.endWorkspace()
+        await send(["B"], "other")
+        #expect(rig.desk.state.placed == nil)
+    }
+
+    @Test func handoffCannotMerge() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.set.clearWorkspace()
+        rig.set.setWishes([rig.desk.wish])
+        await rig.set.idle()
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.set.state.desks[.phone]?.recent.isEmpty == true)
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+    }
+
+    @Test func desktopIsTemporary() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.set.setDesktop(true, on: .phone)
+        await rig.set.idle()
+        #expect(rig.set.state.desks[.phone]?.desktop == true)
+        rig.set.setDesktop(false, on: .phone)
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == ghostty)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        await rig.set.shutdown()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+    }
+
+    @Test func sixSwitches() async throws {
+        let rig = try Rig()
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        await rig.ready()
+        for window in [ghostty, service, safari, ghostty] { await rig.pull(window) }
+        rig.journal.clear()
+        for window in [safari, ghostty, service, ghostty, safari, ghostty] {
+            await rig.pull(window)
+            #expect(!rig.desk.state.listVisible)
+            #expect(rig.desk.state.placed?.window == window)
+        }
+        #expect(rig.journal.all == ["focus 9", "focus 7", "focus 17", "focus 7", "focus 9", "focus 7"])
+        #expect(rig.windows.window(service.key)?.zoom == 2)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        rig.set.recover()
+        await rig.set.idle()
+        #expect(rig.windows.window(service.key)?.frame == phoneArea)
+        await rig.set.shutdown()
+        #expect(rig.windows.window(service.key)?.frame == finderHome)
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(service.key)?.zoom == 0)
+        #expect(rig.windows.window(safari.key)?.fullScreen == true)
+        #expect(PlacedRecords(paths: rig.paths).screens().isEmpty)
+    }
+
+    @Test func crashRecovery() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        for w in [ghostty, finder, notes] { await rig.pull(w) }
+        #expect(PlacedRecords(paths: rig.paths).screens().count == 3)
+        let restarted = DeskSet(displays: rig.displays, windows: rig.windows, apps: rig.apps,
+                                arrangement: rig.arrangement, timeline: rig.timeline, paths: rig.paths)
+        restarted.recover()
+        await restarted.idle()
+        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
+        #expect(rig.windows.window(notes.key)?.minimized == true)
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        #expect(PlacedRecords(paths: rig.paths).screens().isEmpty)
+    }
+
+    @Test func failedSwitchKeepsFocus() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.refuseMoves { w, _ in w == finder.key }
+        rig.journal.clear()
+        await rig.pull(finder)
+        #expect(rig.desk.state.placed?.window == ghostty)
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.journal.all.last == "focus 7")
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+    }
+
+    @Test func closeBackground() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.pull(finder)
+        rig.journal.clear()
+        rig.set.close(ghostty, from: .phone)
+        await rig.set.idle()
+        #expect(rig.journal.all.contains { $0.hasPrefix("zoom 7 -2") })
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(rig.windows.window(finder.key)?.frame == phoneArea)
+    }
+}

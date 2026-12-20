@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar = StatusBarController(state: controller.state, intents: controller, navigation: router)
         let controller = controller
         panels = ScreenPanels(state: controller.state, catalog: controller.catalog) { ScreenIntents(id: $0, app: controller) }
+        controller.coverWorkspace = { [weak self] in self?.panels?.cover() }
         handleSIGTERM()
         legacyObservers = LegacyApp.observe { [weak self] running in
             self?.controller.state.legacyAppRunning = running

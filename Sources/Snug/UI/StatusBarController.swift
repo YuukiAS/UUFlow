@@ -51,6 +51,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.addItem(status())
+        if state.desks.desks.values.contains(where: { $0.desktop }) {
+            menu.addItem(action(WorkspaceText.touch, #selector(returnToTouch), symbol: "hand.tap"))
+        }
         // 断开了还在等重连的 15 秒里给个出口，不用干等（issue #29）
         if state.connection == .reconnecting { menu.addItem(action("立即结束本次远程", #selector(endSessionNow), symbol: "xmark.circle")) }
         if state.legacyAppRunning { menu.addItem(action("退出旧版 UU远程伴侣", #selector(quitLegacy), symbol: "xmark.circle")) }
@@ -86,6 +89,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return it
     }
 
+    @objc private func returnToTouch() {
+        if let id = state.desks.desks.first(where: { $0.value.desktop })?.key { intents.returnToTouch(id) }
+    }
     @objc private func quitLegacy() { intents.quitLegacyApp() }
     @objc private func cancelMain() { intents.setMainScreen(nil) }
     @objc private func endSessionNow() { intents.endSessionNow() }

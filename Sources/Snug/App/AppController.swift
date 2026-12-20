@@ -21,6 +21,7 @@ final class AppController: Sendable {
     let screenshots = Screenshots(system: ScreenshotService())
     /// 用户从菜单或设置里点「退出」（由 AppDelegate 接到退出流程上）
     var onQuitRequested: (() -> Void)?
+    var coverWorkspace: (() -> Void)?
 
     let store: ConfigStore
     /// --preview-screens：不等远程就建出开着的屏
@@ -96,6 +97,11 @@ final class AppController: Sendable {
 
     /// 开始监控。有权限的话先把上次没放回去的窗口放回去
     func start() {
+        desks.onWorkspaceChange = { [weak self] in
+            self?.catalog.reset()
+            self?.screenshots.dismiss()
+            self?.state.workspaceRevision += 1
+        }
         desks.onChange = { [weak self] desks in self?.desksChanged(desks) }
         desks.onGone = { [weak self] gone in self?.catalog.forget(gone) }
         touch.onCloseWindow = { [weak self] window in self?.desks.closePlaced(window: window) }
@@ -159,9 +165,14 @@ final class AppController: Sendable {
 
     /// 会话变化统一在这里落地（每拍和菜单的「立即结束」共用）
     private func handle(_ transitions: [SessionTransition]) {
+        if transitions.contains(where: { switch $0 { case .began, .resumed, .controllersChanged: true; default: false } }) {
+            WorkspaceClock.begin()
+        }
+        if !session.observedControllers.isEmpty { WorkspaceClock.mark("取得控制端") }
         if transitions.contains(.ended) {
             // 远程结束先说一声一块屏都不要，再按「不在远程」重算。不先说「不要」的话，下一次在同一拍里
             // 开始时前后要的屏一样，上一次在手机上退出的屏会带进这一次。同一拍里先「不要」再「要」不会撤屏重建（DeskSet 排队时读的是最新结论）
+            desks.endWorkspace()
             desks.setWishes([])
         }
         refreshKeyboard(transitions)
@@ -198,6 +209,8 @@ final class AppController: Sendable {
 
     /// 不等重连窗口，立即结束本次远程（菜单栏「立即结束本次远程」，issue #29）。
     /// 只在重连等待期里有意义：不在这段时间里时 session.endNow() 什么都不做
+    func returnToTouch(_ id: ScreenID) { desks.setDesktop(false, on: id) }
+
     func endSessionNow() {
         guard let change = session.endNow() else { return }
         handle([change])
@@ -215,7 +228,11 @@ final class AppController: Sendable {
             lastPlanSummary = summary
             Log.info("屏幕策略：控制端 \(names) → \(result)")
         }
-        desks.setWishes(wishes, preservingDismissals: session.inEpisode && controllers.count != 1)
+        if preview {
+            desks.setWishes(wishes)
+        } else {
+            desks.setSessionWishes(wishes, owner: session.owner?.logName, controllers: controllers)
+        }
     }
 
     /// 权限是用户在系统设置里给的，随时会变：刚给上时把上次没放回去的窗口放回去
@@ -239,6 +256,9 @@ final class AppController: Sendable {
     // MARK: 屏
 
     private func desksChanged(_ desks: DeskSet.State) {
+        if (desks.suspended || desks.clearing) && !(state.desks.suspended || state.desks.clearing) {
+            coverWorkspace?()
+        }
         state.desks = desks
         // 截图所在的屏没了：浮着的截图、裁剪中的、正给它截的一并收掉，不然下次连上还盖着旧截图
         screenshots.dismiss(outside: Set(desks.desks.compactMap { $0.value.display == nil ? nil : $0.key }))
@@ -256,7 +276,7 @@ final class AppController: Sendable {
     func syncGestures() {
         let cropping = state.screenshotOverlay?.isCropping == true ? state.screenshotScreen : nil
         let covered: [(id: ScreenID, region: TouchRegion)] = store.config.gestures ? state.desks.desks.compactMap { id, desk in
-            guard id != cropping, desk.behavior.touch, let display = desk.display else { return nil }
+            guard id != cropping, !desk.desktop, !state.desks.clearing, !state.desks.suspended, desk.behavior.touch, let display = desk.display else { return nil }
             // 窗口露着时才拦它的关闭按钮：列表盖着时那个位置是列表
             return (id, TouchRegion(screen: CGDisplayBounds(display), closeButton: desk.listVisible ? nil : desk.closeButton))
         } : []

@@ -32,6 +32,10 @@ final class ScreenPanels {
         }
     }
 
+    func cover() {
+        for panel in panels.values { panel.cover() }
+    }
+
     private func update() {
         let touch = Set(state.desks.desks.filter { $0.value.behavior.touch }.keys)
         for id in panels.keys where !touch.contains(id) {
@@ -54,7 +58,10 @@ final class ScreenWindows {
     private var display: DisplayID?
     private var list: TouchPanel?
     private var homeBar: TouchPanel?
-    private var homeBarView: HomeBarView?
+    private var rail: TouchPanel?
+    private var mask: TouchPanel?
+    private var railScale: CGFloat = 0
+    private var revision = -1
     /// 截图后浮在小横条上方的那一块（缩略图或提示），和它此刻显示的是什么
     private var overlay: TouchPanel?
     private var overlayShown: OverlayShown?
@@ -90,6 +97,9 @@ final class ScreenWindows {
         withObservationTracking {
             _ = state.desks.desks[id]
             _ = state.desks.quitting
+            _ = state.workspaceRevision
+            _ = state.desks.clearing
+            _ = state.desks.suspended
             _ = state.streamedDisplay
             _ = state.screensInUse
             _ = state.screenshotOverlay
@@ -107,20 +117,64 @@ final class ScreenWindows {
         }
     }
 
+    /// 换手同步盖住旧内容。下一次视图刷新完成前，不因拆换导航撤下遮挡。
+    func cover() {
+        guard !closed, let id = state.panel(id).display, let screen = Screens.screen(for: id) else { return }
+        if mask == nil {
+            let shield = TouchPanel(content: NSHostingView(rootView: Text(WorkspaceText.confirming)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(TouchTokens.Color.background)))
+            shield.level = NSWindow.Level(rawValue: shield.level.rawValue + 1)
+            shield.acceptsKeys = true
+            mask = shield
+        }
+        mask?.setFrame(screen.frame, display: true)
+        mask?.orderFrontRegardless()
+        mask?.makeKey()
+    }
+
     private func update() {
         guard !closed else { return }
         let panel = state.panel(id)
+        if revision != state.workspaceRevision {
+            revision = state.workspaceRevision
+            tearDown(because: "工作区身份变化", keepingMask: true)
+        }
+
         guard let display = panel.display else { return tearDown(because: "屏撤掉了") }
         guard let screen = Screens.screen(for: display) else { return tearDown(because: "系统里还没有 #\(display) 这块屏") }
+        if state.desks.clearing || state.desks.suspended {
+            cover()
+            catalog.release(id.rawValue)
+            pages.close()
+            return
+        }
+        defer {
+            mask?.orderOut(nil)
+            mask = nil
+        }
+        guard !panel.desktop else { return tearDown(because: "触屏导航已收起") }
+        WorkspaceClock.mark("系统枚举到屏幕")
         if display != self.display {
-            tearDown(because: "换到 #\(display)")
+            tearDown(because: "换到 #\(display)", keepingMask: true)
             build(on: display)
         }
         guard let list, let homeBar else { return }
         list.setFrame(screen.frame, display: true)
         homeBar.setFrame(homeBarFrame(on: screen), display: true)
-        homeBarView?.scale = ScreenFit.scale(screen: screen.frame.size)
-        homeBarView?.showsCamera = state.config.screenshot
+        if let bar = homeBar.contentView as? HomeBarView {
+            bar.scale = ScreenFit.scale(screen: screen.frame.size)
+            bar.showsCamera = state.config.screenshot
+        }
+        let layout = (state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard).navigation(screen: screen.frame.size, folded: panel.folded)
+        let width = layout.width
+        if layout.scale != railScale {
+            railScale = layout.scale
+            rail?.contentView = FirstMouseHostingView(rootView: WorkspaceNavigation(
+                screen: id, state: state, intents: intents, side: true, scale: layout.scale))
+        }
+        if width > 0 {
+            rail?.setFrame(screen.visibleFrame.divided(atDistance: width, from: .minXEdge).slice, display: true)
+        }
 
         let showList = panel.listVisible || panel.placed == nil
         let watching = state.watching(id)
@@ -138,12 +192,27 @@ final class ScreenWindows {
         if entering { list.makeKey() }
         // 列表每轮要把所有 App 的窗口读一遍，还和搬窗口共用一条队：手机没在看这块屏就不为它刷
         if showList, watching {
+            WorkspaceClock.mark("首页面板已显示")
+            if list.isVisible && panel.work == nil && !panel.waitingForReplacement {
+                WorkspaceClock.mark("首页控件已启用")
+            }
             catalog.want(id.rawValue, busy: panel.work != nil)
         } else {
             catalog.release(id.rawValue)
         }
         let cropping = screenshot?.isCropping == true
-        if panel.placed != nil, !showList, !cropping { homeBar.orderFrontRegardless() } else { homeBar.orderOut(nil) }
+        if panel.placed != nil, !showList, !cropping {
+            if width > 0 {
+                homeBar.orderOut(nil)
+                rail?.orderFrontRegardless()
+            } else {
+                rail?.orderOut(nil)
+                homeBar.orderFrontRegardless()
+            }
+        } else {
+            homeBar.orderOut(nil)
+            rail?.orderOut(nil)
+        }
         updateOverlay(on: screen, hidden: showList)
         updateCrop(on: screen)
     }
@@ -175,7 +244,9 @@ final class ScreenWindows {
         }
         let size = panel.contentView?.fittingSize ?? .zero
         let bar = homeBarFrame(on: screen)
-        let x = preview ? bar.minX + 12 * scale : bar.midX - size.width / 2
+        let left = (state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard)
+            .navigation(screen: screen.frame.size, folded: state.panel(id).folded).width
+        let x = preview ? bar.minX + left + 12 * scale : bar.midX - size.width / 2
         panel.setFrame(NSRect(origin: CGPoint(x: x, y: bar.maxY + 8 * scale), size: size), display: true)
         panel.orderFrontRegardless()
     }
@@ -200,15 +271,19 @@ final class ScreenWindows {
         Log.info("屏（\(self.id)）的列表、小横条建在 #\(id) 上")
         display = id
         list = TouchPanel(content: FirstMouseHostingView(rootView: TouchHomeView(screen: self.id, state: state, catalog: catalog, pages: pages,
-                                                                                 intents: intents).screenPanel(self.id, state: state)))
+                                                                                 intents: intents).screenPanel(self.id, state: state)
+            .workspaceScale { [state, screen = self.id] in state.screen(screen).map(ScreenPlan.fit(of:)) ?? .standard }))
+        rail = TouchPanel(content: FirstMouseHostingView(rootView: WorkspaceNavigation(
+            screen: self.id, state: state, intents: intents, side: true)))
         let bar = HomeBarView()
         bar.onActivate = { [weak self] in self?.intents.showList() }
         bar.onCapture = { [weak self] in self?.intents.takeScreenshot() }
         homeBar = TouchPanel(content: bar)
-        homeBarView = bar
+        bar.scale = Screens.screen(for: id).map { ScreenFit.scale(screen: $0.frame.size) } ?? 1
+        bar.showsCamera = state.config.screenshot
     }
 
-    private func tearDown(because reason: String) {
+    private func tearDown(because reason: String, keepingMask: Bool = false) {
         if let display { Log.info("屏（\(id)）在 #\(display) 上的列表、小横条拆掉：\(reason)") }
         catalog.release(id.rawValue)
         pages.close()
@@ -218,7 +293,13 @@ final class ScreenWindows {
         cropPanel?.orderOut(nil)
         list = nil
         homeBar = nil
-        homeBarView = nil
+        rail?.orderOut(nil)
+        rail = nil
+        railScale = 0
+        if !keepingMask {
+            mask?.orderOut(nil)
+            mask = nil
+        }
         overlay = nil
         overlayShown = nil
         cropPanel = nil
@@ -236,6 +317,18 @@ final class ScreenWindows {
     private struct OverlayShown: Equatable {
         let overlay: ScreenshotOverlay
         let scale: CGFloat
+    }
+}
+
+extension View {
+    /// 虚拟屏有最小尺寸。按同一客户视口缩放内容和命中区域，包括首页底栏。
+    func workspaceScale(_ fit: @escaping () -> ScreenFit) -> some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let scale = fit().navigation(screen: size, folded: false).scale
+            self.frame(width: size.width / scale, height: size.height / scale)
+                .scaleEffect(scale, anchor: .topLeading)
+        }
     }
 }
 

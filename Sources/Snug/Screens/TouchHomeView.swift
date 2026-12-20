@@ -49,6 +49,7 @@ struct TouchHomeView: View {
     let pages: TouchPages
     let intents: any TouchIntents
 
+    @State private var choosingMode = false
     @State private var tab: Tab
     @State private var confirming: Confirm?
     /// 横屏时左栏选中的 App；没选过就跟着放着的窗口、再不然第一个
@@ -69,9 +70,15 @@ struct TouchHomeView: View {
     }
 
     enum Tab: CaseIterable, Identifiable {
-        case running, all
+        case recent, running, all
         var id: Self { self }
-        var title: String { self == .running ? "运行中" : "全部" }
+        var title: String {
+            switch self {
+            case .recent: WorkspaceText.recent
+            case .running: WorkspaceText.running
+            case .all: WorkspaceText.all
+            }
+        }
     }
 
     /// 在等再点一下确认的：退出哪个 App、关哪个窗口、退出这块屏。同一时刻只有一个；
@@ -98,7 +105,24 @@ struct TouchHomeView: View {
                 case .search: SearchPage(catalog: catalog, search: pages, panel: panel, intents: intents)
                 case .model: TouchModelPage(screen: screen, state: state, pages: pages, intents: intents)
                 case nil:
-                    if geo.size.width > geo.size.height { split(width: geo.size.width) } else { home }
+                    if panel.waitingForReplacement {
+                        VStack(spacing: 18) {
+                            ProgressView()
+                            Text(WorkspaceText.waiting)
+                            Button { intents.showList() } label: {
+                                Text(WorkspaceText.missing).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
+                            }.buttonStyle(PressableStyle())
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            if config?.device.kind == .tablet && geo.size.width >= 640 { split(width: geo.size.width) }
+                            else if geo.size.width > geo.size.height { compactHome(narrow: geo.size.width < 600) }
+                            else { home }
+                            Divider()
+                            WorkspaceNavigation(screen: screen, state: state, intents: intents, side: false, home: true)
+                                .frame(height: 56)
+                        }
+                    }
                 }
                 if let busy = BusyView.Content(panel.work, catalog: catalog, screen: config) {
                     BusyView(content: busy).transition(.opacity)
@@ -109,8 +133,54 @@ struct TouchHomeView: View {
         .background(TouchTokens.Color.background)
         .onChange(of: panel.listVisible) { confirming = nil }
         .onChange(of: panel.work) { confirming = nil }
+        .confirmationDialog(WorkspaceText.mode, isPresented: $choosingMode) {
+            Button(WorkspaceText.desktop) { intents.useDesktop() }
+            Button(WorkspaceText.keep) { choosingMode = false }
+            Button(WorkspaceText.cancel, role: .cancel) {}
+        }
         .onChange(of: tab) { confirming = nil }
         .onChange(of: pages.active) { confirming = nil }
+    }
+
+    private var loading: some View {
+        HStack {
+            Text(WorkspaceText.loading).font(.body)
+            Button { catalog.retryMissing() } label: {
+                Text(WorkspaceText.retry).frame(minWidth: 56, minHeight: 48).contentShape(Rectangle())
+            }.buttonStyle(PressableStyle())
+        }
+    }
+
+    /// 矮屏把搜索和分类放在同一行，首屏保留窗口与重试入口。
+    private func compactHome(narrow: Bool) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                navButton("magnifyingglass", label: WorkspaceText.search) { pages.open(.search) }
+                TabPicker(selection: $tab)
+                if !catalog.loaded && !narrow { loading }
+                if state.config.mainScreen == screen {
+                    navButton(Self.mainSymbol, label: "取消主屏") { confirming = .cancelMain }
+                }
+                navButton(Self.dismissSymbol, label: "退出这块屏") { confirming = .dismissScreen }
+                navButton(config?.symbol ?? "iphone", label: "型号") { pages.open(.model) }
+            }
+            banners
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if !catalog.loaded && narrow { loading }
+                    if tab == .running {
+                        if let placed = panel.placed { appCard(catalog.app(of: placed.window)) }
+                        appCards(catalog.running.filter { $0.pid != panel.placed?.window.key.pid })
+                        if panel.placed == nil && catalog.loaded && catalog.running.isEmpty {
+                            EmptyState(symbol: "square.grid.2x2", text: "没有正在运行的 App")
+                        }
+                    } else { page }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .disabled(panel.work != nil)
     }
 
     private var home: some View {
@@ -155,6 +225,9 @@ struct TouchHomeView: View {
             Spacer(minLength: TouchTokens.Space.m)
             HStack(spacing: 0) {
                 // 确认卡在页眉里：每次点都滚回去，翻到下面时再点也看得见
+                if config?.device.kind == .tablet {
+                    navButton("keyboard", label: WorkspaceText.mode) { choosingMode = true }
+                }
                 if state.config.mainScreen == screen {
                     navButton(Self.mainSymbol, label: "取消主屏") {
                         confirming = .cancelMain
@@ -194,7 +267,7 @@ struct TouchHomeView: View {
         VStack(alignment: .leading, spacing: TouchTokens.Space.m) {
             Text("App").font(TouchTokens.Font.largeTitle.font)
             Button { pages.open(.search) } label: {
-                SearchBar { Text("搜索 App").foregroundStyle(.secondary) }
+                SearchBar { Text("搜索 App").foregroundStyle(.primary.opacity(0.78)) }
             }
             .buttonStyle(PressableStyle())
             banners
@@ -221,6 +294,16 @@ struct TouchHomeView: View {
 
     @ViewBuilder private var page: some View {
         switch tab {
+        case .recent:
+            if panel.recent.isEmpty {
+                EmptyState(symbol: nil, text: WorkspaceText.empty)
+            } else {
+                ForEach(panel.recent, id: \.key) { window in
+                    Button { intents.pull(window) } label: {
+                        Label(window.displayTitle, systemImage: "macwindow").lineLimit(2).frame(minHeight: 48)
+                    }.buttonStyle(PressableStyle())
+                }
+            }
         case .running: runningPage
         case .all: AllApps(catalog: catalog, quitting: panel.quitting, intents: intents)
         }
@@ -233,8 +316,9 @@ struct TouchHomeView: View {
             }
             let others = catalog.running.filter { $0.pid != panel.placed?.window.key.pid }
             if !catalog.loaded {
-                EmptyState(symbol: nil, text: "正在读取")
-            } else if others.isEmpty {
+                loading
+            }
+            if others.isEmpty && catalog.loaded {
                 if panel.placed == nil { EmptyState(symbol: "square.grid.2x2", text: "没有正在运行的 App") }
             } else if panel.placed != nil {
                 TitledSection("其他 App") { appCards(others) }
@@ -260,15 +344,13 @@ struct TouchHomeView: View {
     private func split(width: CGFloat) -> some View {
         let sidebar = (config?.device.kind ?? .phone).landscapeSidebar
         return HStack(spacing: 0) {
-            sideColumn.frame(width: min(sidebar, width * 0.45))
+            sideColumn.frame(width: min(sidebar, width * 0.32))
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 backRow(nil)
+                banners.padding(.horizontal, TouchTokens.Space.margin)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: TouchTokens.Space.m) {
-                        banners
-                        detail
-                    }
+                    detail
                     .padding(.horizontal, TouchTokens.Space.margin)
                     .padding(.vertical, TouchTokens.Space.m)
                 }
@@ -276,20 +358,27 @@ struct TouchHomeView: View {
             }
         }
         .disabled(panel.work != nil)
-        .onChange(of: panel.listVisible) { _, visible in if visible { selected = nil } }
+        .onChange(of: panel.placed?.window.key) { _, key in if let key { selected = key.pid } }
     }
 
     private var sideColumn: some View {
         VStack(alignment: .leading, spacing: TouchTokens.Space.m) {
-            Text("App").font(TouchTokens.Font.headline.font.weight(.bold))
+            Text(WorkspaceText.library).font(TouchTokens.Font.headline.font.weight(.bold))
+            if !catalog.loaded { loading }
             Button { pages.open(.search) } label: {
-                SearchBar { Text("搜索 App").foregroundStyle(.secondary) }
+                SearchBar { Text("搜索 App").foregroundStyle(.primary.opacity(0.78)) }
             }
             .buttonStyle(PressableStyle())
             TabPicker(selection: $tab)
             ScrollView {
                 LazyVStack(spacing: TouchTokens.Space.xs) {
                     switch tab {
+                    case .recent:
+                        ForEach(panel.recent, id: \.key) { window in
+                            Button { intents.pull(window) } label: {
+                                Text(window.displayTitle).lineLimit(2).frame(minHeight: 48)
+                            }.buttonStyle(PressableStyle())
+                        }
                     case .running: ForEach(catalog.running) { sideRow(running: $0) }
                     case .all: ForEach(catalog.installed) { sideRow(installed: $0.app) }
                     }
@@ -297,7 +386,9 @@ struct TouchHomeView: View {
             }
             .scrollIndicators(.never)
             .overlay {
-                if !catalog.loaded || (tab == .all && catalog.installed.isEmpty) {
+                if tab == .recent && panel.recent.isEmpty {
+                    EmptyState(symbol: nil, text: WorkspaceText.empty)
+                } else if (tab == .running && !catalog.loaded && catalog.running.isEmpty) || (tab == .all && catalog.installed.isEmpty) {
                     EmptyState(symbol: nil, text: "正在读取")
                 } else if tab == .running, catalog.running.isEmpty {
                     EmptyState(symbol: "square.grid.2x2", text: "没有正在运行的 App")
@@ -341,9 +432,10 @@ struct TouchHomeView: View {
             AppIcon(image: icon, size: TouchTokens.Size.listIcon * 0.75)
             VStack(alignment: .leading, spacing: TouchTokens.Space.xxs) {
                 Text(title).font(TouchTokens.Font.label.font).lineLimit(1)
-                if let subtitle { Text(subtitle).font(TouchTokens.Font.caption.font).foregroundStyle(.secondary).lineLimit(1) }
+                if let subtitle { Text(subtitle).font(TouchTokens.Font.caption.font).foregroundStyle(.primary.opacity(0.78)).lineLimit(1) }
             }
             Spacer(minLength: 0)
+            if chosen { Image(systemName: "checkmark").accessibilityLabel(WorkspaceText.active) }
         }
         .padding(.horizontal, TouchTokens.Space.m)
         .frame(minHeight: TouchTokens.Size.touchTarget)
@@ -355,7 +447,7 @@ struct TouchHomeView: View {
         if let app = shown {
             // 放着窗口的 App：那个窗口排第一（见 AppCatalog.app(of:)）
             appCard(panel.placed.flatMap { $0.window.key.pid == app.pid ? catalog.app(of: $0.window) : nil } ?? app)
-            Text("点窗口放到这块屏上，铺满并放大字号").font(TouchTokens.Font.caption.font).foregroundStyle(.secondary)
+            Text("点窗口放到这块屏上，铺满并放大字号").font(TouchTokens.Font.caption.font).foregroundStyle(.primary.opacity(0.78))
                 .padding(.horizontal, TouchTokens.Space.xs)
         } else if catalog.loaded {
             EmptyState(symbol: "square.grid.2x2", text: "没有正在运行的 App")
@@ -375,9 +467,9 @@ private struct TabPicker: View {
             ForEach(TouchHomeView.Tab.allCases) { tab in
                 Button { selection = tab } label: {
                     Text(tab.title)
-                        .font(TouchTokens.Font.label.font.weight(selection == tab ? .semibold : .medium))
+                        .font(.system(size: 15, weight: selection == tab ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 38)
+                        .frame(height: 48)
                         .background {
                             if selection == tab {
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -407,7 +499,7 @@ private struct BackButton: View {
                 Image(systemName: "chevron.left").font(TouchTokens.Font.headline.font)
                 Text(app).font(TouchTokens.Font.body.font.weight(.medium)).lineLimit(1)
             }
-            .foregroundStyle(TouchTokens.Color.tint)
+            .foregroundStyle(.primary)
             .padding(.leading, TouchTokens.Space.l)
             .padding(.trailing, TouchTokens.Space.margin)
             .frame(height: TouchTokens.Size.touchTarget)
@@ -450,7 +542,7 @@ private struct Banner<Actions: View>: View {
             VStack(alignment: .leading, spacing: TouchTokens.Space.xs) {
                 Text(headline).font(TouchTokens.Font.body.font.weight(.semibold))
                 if let detail {
-                    Text(detail).font(TouchTokens.Font.body.font).foregroundStyle(.secondary)
+                    Text(detail).font(TouchTokens.Font.body.font).foregroundStyle(.primary.opacity(0.78))
                 }
                 actions
             }
@@ -541,19 +633,19 @@ private struct BusyView: View {
             case .symbol(let name):
                 Image(systemName: name)
                     .font(.system(size: TouchTokens.Size.listIcon * 1.5, weight: .light))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary.opacity(0.78))
                     .frame(width: TouchTokens.Size.listIcon * 2, height: TouchTokens.Size.listIcon * 2)
                     .accessibilityHidden(true)
             }
             VStack(spacing: TouchTokens.Space.xs) {
                 Text(content.title).font(TouchTokens.Font.headline.font).lineLimit(1)
                 if let subtitle = content.subtitle {
-                    Text(subtitle).font(TouchTokens.Font.body.font).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subtitle).font(TouchTokens.Font.body.font).foregroundStyle(.primary.opacity(0.78)).lineLimit(1)
                 }
             }
             VStack(spacing: TouchTokens.Space.s) {
                 ProgressView()
-                Text(content.status).font(TouchTokens.Font.label.font).foregroundStyle(.secondary)
+                Text(content.status).font(TouchTokens.Font.label.font).foregroundStyle(.primary.opacity(0.78))
             }
             .padding(.top, TouchTokens.Space.l)
         }

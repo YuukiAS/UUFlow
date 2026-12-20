@@ -70,16 +70,25 @@ public final class WindowService: WindowControl {
         }
     }
 
-    public func focus(_ window: WindowKey) async {
-        await run {
-            guard let element = AX.element(for: window) else { return }
+    public func focus(_ window: WindowKey) async -> Bool {
+        let raised = await run {
+            guard let element = AX.element(for: window) else { return false }
             if AX.flag(element, kAXMinimizedAttribute) { Self.setMinimized(element, false) }
             AX.raise(element)
+            return true
         }
-        await MainActor.run {
-            if NSRunningApplication(processIdentifier: window.pid)?.activate() == false {
-                Log.warn("激活 pid \(window.pid) 没成功，键盘输入可能进不了这个窗口")
+        guard raised else { return false }
+        let active = await MainActor.run { NSRunningApplication(processIdentifier: window.pid)?.activate() == true }
+        guard active else { return false }
+        return await run {
+            guard let element = AX.element(for: window) else { return false }
+            let app = AX.application(window.pid)
+            func aligned() -> Bool {
+                guard let focused = AX.attribute(app, kAXFocusedWindowAttribute) else { return false }
+                return CFEqual(focused, element) && AX.flag(app, kAXFrontmostAttribute)
             }
+            Self.wait(seconds: 0.4, until: aligned)
+            return aligned()
         }
     }
 
@@ -89,6 +98,12 @@ public final class WindowService: WindowControl {
             guard let element = AX.element(for: window) else { return false }
             // 按键投给 App，App 交给它的当前窗口：先把这个窗口设成当前窗口
             AX.raise(element)
+            // 同一进程可能同时接管两个终端，主窗口尚未对齐时不能盲发字号键。
+            Self.wait(seconds: 0.4) { AX.flag(element, kAXMainAttribute) }
+            guard AX.flag(element, kAXMainAttribute) else {
+                Log.warn("未确认目标窗口，跳过字号调整")
+                return false
+            }
             let key = steps > 0 ? Self.equalKey : Self.minusKey
             for _ in 0..<abs(steps) {
                 for down in [true, false] {
@@ -206,6 +221,27 @@ public final class WindowService: WindowControl {
     }
 
     /// 给在跑的 App 补上窗口：不管在哪块屏、哪个桌面空间，全屏、最小化的也算。App 和窗口都按最近用过排
+    /// 首轮逐个返回。无响应的进程下轮补读，不清除其他应用的空间缓存。
+    public func recentFirst(_ apps: [RunningApp]) -> [RunningApp] {
+        let order = Self.onScreen().map(\.pid)
+        return apps.sorted { (order.firstIndex(of: $0.pid) ?? .max) < (order.firstIndex(of: $1.pid) ?? .max) }
+    }
+
+    public func firstWindows(_ app: RunningApp) async -> RunningApp? {
+        await run {
+            guard var elements = AX.respondingWindows(pid: app.pid) else { return nil }
+            var ids = Set(elements.compactMap(AX.windowID))
+            for element in self.remoteWindows(pid: app.pid, now: ProcessInfo.processInfo.systemUptime) {
+                if let id = AX.windowID(element), ids.insert(id).inserted { elements.append(element) }
+            }
+            var filled = app
+            filled.windows = elements.filter(AX.isStandard).compactMap { element in
+                AX.windowID(element).map { Self.info(element, key: WindowKey(pid: app.pid, id: $0), of: app.app) }
+            }
+            return AppList.ordered([filled], frontToBack: Self.frontToBack()).first
+        }
+    }
+
     public func withWindows(_ apps: [RunningApp]) async -> [RunningApp] {
         await run {
             let now = ProcessInfo.processInfo.systemUptime

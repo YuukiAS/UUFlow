@@ -376,7 +376,61 @@ enum RenderSamples {
             panel("tablet-landscape-model", on: tabletID) { _, pages in pages.open(.model) },
             panel("tablet-portrait", on: tabletPortraitID) { s, _ in s.desks.desks[tabletPortraitID]?.placed = placed },
         ]
-        return portrait + others + screenshot
+        return portrait + others + screenshot + workspaceSamples
+    }
+
+    private static var workspaceSamples: [RenderSample] {
+        var cases = [RenderSample]()
+        let fit = ScreenFit(device: DeviceScreen(width: 640, height: 1334, points: 320), kind: .phone, orientation: .landscape)
+        for (name, width, confirm) in [("base", fit.baseWidth, false), ("wide", fit.widths.last ?? fit.baseWidth, true)] {
+            let size = fit.size(width: width)
+            cases.append(RenderSample(name: "mapped-667-" + name, dark: confirm, size: size) {
+                let state = sampleState()
+                state.config.screens = allScreens
+                let catalog = AppCatalog(sample: running, installed: installed, loaded: false)
+                return AnyView(TouchHomeView(screen: landscapeID, state: state, catalog: catalog, pages: TouchPages(),
+                                             intents: stub, confirming: confirm ? .dismissScreen : nil)
+                    .screenPanel(landscapeID, state: state).workspaceScale { fit }
+                    .frame(width: size.width, height: size.height))
+            })
+        }
+        for (w, h) in [(915,412), (844,390), (667,320), (1180,820), (820,1180)] {
+            let size = CGSize(width: w, height: h)
+            let id = w == 820 ? tabletPortraitID : min(w,h) > 600 ? tabletID : landscapeID
+            for dark in [false,true] {
+                let tag = "workspace-\(w)" + (dark ? "-dark" : "")
+                cases.append(RenderSample(name: tag, dark: dark, size: size) {
+                    let state = sampleState()
+                    state.config.screens = allScreens
+                    var desk = Desk.State()
+                    desk.placed = Desk.Placed(window: windows[0], zoom: 2)
+                    desk.recent = [windows[0], windows[1], windows[4]]
+                    state.desks.desks[id] = desk
+                    let catalog = AppCatalog(sample: running, installed: installed, loaded: w != 667)
+                    return AnyView(TouchHomeView(screen: id, state: state, catalog: catalog, pages: TouchPages(),
+                                                 intents: stub, selected: 1).screenPanel(id, state: state)
+                        .frame(width: size.width, height: size.height))
+                })
+            }
+            // 竖屏平板同样需要最近窗口和展开入口。
+            for folded in [false,true] {
+                let width = ScreenFit.railWidth(screen: size, folded: folded, tablet: id != landscapeID)
+                cases.append(RenderSample(name: "rail-\(w)" + (folded ? "-compact" : ""),
+                                          dark: folded || w == 844, size: CGSize(width: width, height: size.height)) {
+                    let state = sampleState()
+                    state.config.screens = allScreens
+                    state.config.screenshot = true
+                    var desk = Desk.State()
+                    desk.placed = Desk.Placed(window: windows[0], zoom: 2)
+                    desk.recent = [windows[0], windows[1], windows[4], windows[2]]
+                    desk.folded = folded
+                    state.desks.desks[id] = desk
+                    return AnyView(WorkspaceNavigation(screen: id, state: state, intents: stub, side: true)
+                        .frame(width: width, height: size.height))
+                })
+            }
+        }
+        return cases
     }
 
     // MARK: 截图

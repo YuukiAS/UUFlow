@@ -20,6 +20,8 @@ public final class DeskSet {
         public var closing: Set<WindowKey> = []
         /// 在手机上退出了的屏：这次远程不再加（见 dismissScreen）
         public var dismissed: Set<ScreenID> = []
+        public var clearing = false
+        public var suspended = false
 
         public init() {}
     }
@@ -67,6 +69,15 @@ public final class DeskSet {
     private var wishes: [ScreenWish] = []
     private var desks: [ScreenID: Desk] = [:]
     private var recheckGeneration = 0
+    private var workspaceGeneration = 0
+    private struct Workspace: Equatable {
+        let owner: String
+        let controller: String
+        let id: ScreenID
+    }
+    private var workspace: Workspace?
+    private var suspended: (at: TimeInterval, snapshot: Desk.Snapshot)?
+    public var onWorkspaceChange: (() -> Void)?
     private var pendingRecheck: Task<Void, Never>?
     /// 盯着退出、关窗请求的结果
     private let watcher: RequestWatcher
@@ -81,7 +92,7 @@ public final class DeskSet {
         env = DeskEnvironment(windows: windows, apps: apps, timeline: timeline, screens: screens,
                               paths: paths, defaultZoom: defaultZoom)
         // 弱引用：ScreenSet 的重试排在计时上，可能比 DeskSet 活得久
-        screens.placedWindows = { [weak self] in Set(self?.desks.values.compactMap(\.placedWindow) ?? []) }
+        screens.placedWindows = { [weak self] in Set(self?.desks.values.flatMap(\.ownedKeys) ?? []) }
         screens.onChange = { [weak self] in
             guard let self else { return }
             for (id, desk) in desks { desk.screenChanged(screens.states[id] ?? .off) }
@@ -204,11 +215,11 @@ public final class DeskSet {
 
     // MARK: 屏上的意图
 
-    /// 把这个窗口放上这块屏（原来那个先放回原位）。正在退出的 App 的窗口不放：它退完会记住屏上那个窄位置。
+    /// 把这个窗口放上这块屏，原窗口保留在后台。正在退出的 App 的窗口不放：它退完会记住屏上那个窄位置。
     /// 窗口正放在别的屏上就转过来；电脑屏只把窗口挪过来，不铺满、不调字号
     public func pull(_ window: WindowInfo, on id: ScreenID) {
         guard !state.quitting.contains(window.key.pid) else { return Log.info("\(window.app) 正在退出，不放 \(window.label)") }
-        guard let desk = desks[id] else { return }
+        guard let desk = desks[id], !desk.invalidated else { return }
         let ticket = desk.begin(.placing(window))
         lane.run { await desk.perform(ticket) { await self.place(window, on: desk) } }
     }
@@ -225,33 +236,33 @@ public final class DeskSet {
         guard let from = holder(of: window.key), from !== desk else { return await desk.place(window, zoom: zoom) }
         guard desk.readyDisplay(for: "把 \(window.label) 转过来") != nil else { return desk.setNotice(.screenNotReady) }
         guard desk.behavior.touch else {
-            guard await from.returnToOriginal(restoringState: false) else { return desk.setNotice(.windowUnresponsive(app: window.app)) }
+            guard await from.returnWindow(window.key, restoringState: false) else { return desk.setNotice(.windowUnresponsive(app: window.app)) }
             await from.matchWidth()
             return await desk.place(window, zoom: zoom)
         }
-        guard let record = from.placedRecord else { return }
+        guard let record = from.record(for: window.key) else { return }
         Log.info("\(window.label) 从屏（\(from.id)）转到屏（\(desk.id)），原位记录跟着走")
-        await desk.place(window, zoom: zoom, from: Desk.Handover(record: record, release: from.handOver))
+        await desk.place(window, zoom: zoom, from: Desk.Handover(record: record, release: { from.handOver(window.key) }))
         // 还认着就是没接住（接手的屏写账之前哪一步没成），窗口原样留在这边
-        if from.placedWindow != window.key { await from.transferred() }
+        if from.record(for: window.key) == nil { await from.transferred(window.key) }
     }
 
     /// 放着这个窗口的屏
     private func holder(of window: WindowKey) -> Desk? {
-        desks.values.first { $0.placedWindow == window }
+        desks.values.first { $0.record(for: window) != nil }
     }
 
     /// 打开 App，等它的新窗口出来放上这块屏：没在跑就启动，在跑但没窗口就唤回（点在跑且有窗口的 App 是 pull，见 AppList.action）
     public func open(_ app: AppInfo, on id: ScreenID) {
-        guard let desk = desks[id] else { return }
+        guard let desk = desks[id], !desk.invalidated else { return }
         let ticket = desk.begin(.opening(app))
         lane.run { await desk.perform(ticket) { await self.openWindow(of: app, newWindowIn: nil, on: desk) } }
     }
 
     /// 给在跑的 App 新建一个窗口（菜单里的 ⌘N），放上这块屏：从出现起就是屏的宽度，终端不会因为尺寸剧变重排
     public func newWindow(_ app: RunningApp, on id: ScreenID) {
-        guard !state.quitting.contains(app.pid) else { return Log.info("\(app.app.name) 正在退出，不新建窗口") }
-        guard let desk = desks[id] else { return }
+        guard !state.suspended, !state.clearing, !state.quitting.contains(app.pid) else { return Log.info("\(app.app.name) 正在退出，不新建窗口") }
+        guard let desk = desks[id], !desk.invalidated else { return }
         let ticket = desk.begin(.opening(app.app))
         lane.run { await desk.perform(ticket) { await self.openWindow(of: app.app, newWindowIn: app.pid, on: desk) } }
     }
@@ -263,8 +274,75 @@ public final class DeskSet {
         desk.setNotice(nil)
     }
 
-    /// 底部小横条：回到 App 资源库（马上露出来），屏换回基准宽度。
-    /// 提示留着：列表收着时出的错（比如调字号没成），这时才看得到
+    /// 身份变化必须跨过清场这一步。即使同一拍又指定同一块屏也不能合并。
+    public func endWorkspace() {
+        if workspace != nil { clearWorkspace() }
+        workspace = nil
+        suspended = nil
+        state.suspended = false
+    }
+
+    public func setSessionWishes(_ incoming: [ScreenWish], owner: String?, controllers: [String]) {
+        guard controllers.count == 1, let owner, let name = controllers.first else {
+            state.suspended = workspace != nil
+            if !state.clearing, let workspace, suspended == nil, let desk = desks[workspace.id], !desk.invalidated {
+                suspended = (timeline.now, desk.snapshot)
+                onWorkspaceChange?()
+            }
+            if let suspended, timeline.now - suspended.at > SessionEpisode.reconnectWindow { endWorkspace() }
+            setWishes([], preservingDismissals: true)
+            return
+        }
+        guard let wish = incoming.first, wish.behavior.touch else {
+            endWorkspace()
+            setWishes(incoming)
+            return
+        }
+        let identity = Workspace(owner: owner, controller: name, id: wish.id)
+        if workspace != nil && (workspace != identity || suspended.map { timeline.now - $0.at > SessionEpisode.reconnectWindow } == true) {
+            endWorkspace()
+        }
+        state.suspended = false
+        workspace = identity
+        setWishes(incoming)
+        if let saved = suspended, let desk = desks[wish.id] {
+            suspended = nil
+            let generation = workspaceGeneration
+            lane.run {
+                guard self.workspace == identity, generation == self.workspaceGeneration,
+                      desk.wanted, !desk.invalidated, desk.state.recent.isEmpty else { return }
+                await desk.resume(saved.snapshot)
+            }
+        }
+    }
+
+    public func clearWorkspace() {
+        onWorkspaceChange?()
+        workspaceGeneration += 1
+        let generation = workspaceGeneration
+        let old = desks.values.filter { $0.behavior.touch }
+        state.clearing = true
+        state.dismissed.removeAll()
+        forgetSession()
+        for desk in old { desk.invalidated = true }
+        lane.run {
+            for desk in old { await desk.vacate() }
+            guard generation == self.workspaceGeneration else { return }
+            for desk in old { desk.invalidated = false }
+            self.state.clearing = false
+        }
+    }
+
+    public func foldNavigation(_ folded: Bool, on id: ScreenID) {
+        guard let desk = desks[id], desk.behavior.touch, !state.clearing else { return }
+        lane.run { await desk.navigation(folded: folded, desktop: desk.state.desktop) }
+    }
+
+    public func setDesktop(_ enabled: Bool, on id: ScreenID) {
+        guard let desk = desks[id], desk.behavior.touch, !state.clearing else { return }
+        lane.run { await desk.navigation(folded: desk.state.folded, desktop: enabled) }
+    }
+
     public func showList(on id: ScreenID) {
         guard let desk = desks[id] else { return }
         desk.showListNow()
@@ -314,13 +392,15 @@ public final class DeskSet {
     /// 放不回去就不退。请它退出后另起一个盯着：退完了就好；弹出「要存储吗」就把那个窗口放上发起的那块屏，在手机上就能选；
     /// 等满了还没退、也没有对话框，提示可以强制退出
     public func quit(_ app: RunningApp, from id: ScreenID) {
-        guard !state.quitting.contains(app.pid) else { return }
+        guard !state.suspended, !state.clearing, !state.quitting.contains(app.pid) else { return }
         desks[id]?.setNotice(nil)
         state.quitting.insert(app.pid)
+        let generation = workspaceGeneration
         lane.run {
-            for desk in self.desks.values where desk.placedWindow?.pid == app.pid {
-                let window = desk.state.placed?.window
-                guard await desk.returnToOriginal() else {
+            guard generation == self.workspaceGeneration else { return }
+            for desk in self.desks.values where desk.ownedKeys.contains(where: { $0.pid == app.pid }) {
+                let window = desk.state.recent.first { $0.key.pid == app.pid }
+                guard await desk.returnWindows(of: app.pid) else {
                     Log.warn("\(window?.label ?? app.app.name) 放不回去，先不退出 \(app.app.name)")
                     self.state.quitting.remove(app.pid)
                     self.desks[id]?.setNotice(.windowUnresponsive(app: window?.app ?? app.app.name))
@@ -328,22 +408,27 @@ public final class DeskSet {
                 }
                 await desk.matchWidth()
             }
+            guard generation == self.workspaceGeneration else { return }
             Log.info("请 \(app.app.name) 退出")
             guard await self.apps.quit(pid: app.pid) else {
                 self.state.quitting.remove(app.pid)
                 self.desks[id]?.setNotice(.windowUnresponsive(app: app.app.name))
                 return
             }
+            guard generation == self.workspaceGeneration else { return }
             self.watchQuit(app, from: id)
         }
     }
 
     /// 强制退出（提示里的按钮）：未存储的内容会丢
     public func forceQuit(pid: Int32, app: String, from id: ScreenID) {
+        guard !state.suspended, !state.clearing else { return }
+        let generation = workspaceGeneration
         desks[id]?.setNotice(nil)
         watcher.unwatch(.quit(pid))
         Log.warn("强制退出 \(app)（pid \(pid)）")
         lane.run {
+            guard generation == self.workspaceGeneration else { return }
             if await !self.apps.forceQuit(pid: pid) { self.desks[id]?.setNotice(.windowUnresponsive(app: app)) }
         }
     }
@@ -353,12 +438,14 @@ public final class DeskSet {
     /// 不然按关闭按钮没反应（实测 11-14，不论在不在当前桌面空间）。之后另起一个盯着，同退出：
     /// 关掉了就好；问「要存储吗」或「还有进程在跑」就把它放上发起的那块屏；等满了还在、也没在问，提示无响应
     public func close(_ window: WindowInfo, from id: ScreenID) {
-        guard !watcher.isWatching(.close(window.key)) else { return }
+        guard !state.suspended, !state.clearing, !state.closing.contains(window.key), !watcher.isWatching(.close(window.key)) else { return }
         desks[id]?.setNotice(nil)
         state.closing.insert(window.key)
+        let generation = workspaceGeneration
         lane.run {
+            guard generation == self.workspaceGeneration else { return }
             if let desk = self.holder(of: window.key) {
-                guard await desk.returnToOriginal(restoringState: false) else {
+                guard await desk.returnWindow(window.key, restoringState: false) else {
                     Log.warn("\(window.label) 放不回去，先不关")
                     self.state.closing.remove(window.key)
                     self.desks[id]?.setNotice(.windowUnresponsive(app: window.app))
@@ -369,6 +456,7 @@ public final class DeskSet {
             if await self.windows.look(window.key)?.fullScreen == true { await self.windows.setFullScreen(window.key, false) }
             // 飞书、微信点关闭只是把窗口藏起来：在屏上的窗口按完关闭不在屏上了，也算关上
             let wasShown = await self.windows.isShown(window.key)
+            guard generation == self.workspaceGeneration else { return }
             guard await self.windows.close(window.key) else {
                 let notice = await self.env.unreachable(window)
                 Log.warn("关不了 \(window.label)（\(Desk.reason(notice, gone: "已经关了"))）")
@@ -377,6 +465,7 @@ public final class DeskSet {
                 return
             }
             Log.info("关闭 \(window.label)")
+            guard generation == self.workspaceGeneration else { return }
             self.watchClose(window, hides: wasShown, from: id)
         }
     }
@@ -395,10 +484,13 @@ public final class DeskSet {
         let started = timeline.now
         guard desk.readyDisplay(for: "打开 \(app.name)") != nil else { return desk.setNotice(.screenNotReady) }
         // 点之前就在跑的那个进程（没在跑是 nil）：等的是它此刻之后才露出来的窗口
+        guard !desk.invalidated else { return }
         let runningPid = if let running { running } else { await apps.pid(of: app) }
         if let runningPid, state.quitting.contains(runningPid) { return Log.info("\(app.name) 正在退出，不打开") }
         var before: Set<WindowKey> = []
         if let runningPid { before = Set(await windows.shownWindows(of: runningPid).map(\.key)) }
+        // 异步读取期间控制端可能换手。发出不可撤回的打开请求前再核对。
+        guard desk.wanted, !desk.invalidated, !state.suspended, !state.clearing else { return }
         let pid: Int32
         if let running {
             guard await apps.newWindow(pid: running) else {
@@ -442,7 +534,7 @@ public final class DeskSet {
 
     private func awaitWindow(of pid: Int32, excluding known: Set<WindowKey>, within seconds: TimeInterval, for desk: Desk) async -> Awaited {
         let deadline = timeline.now + seconds
-        while desk.wanted {
+        while desk.wanted && !desk.invalidated {
             if let window = await windows.shownWindows(of: pid).first(where: { !known.contains($0.key) }) { return .appeared(window) }
             guard await apps.isRunning(pid: pid) else { return .appQuit }
             guard timeline.now < deadline else { return .timedOut }
@@ -454,8 +546,9 @@ public final class DeskSet {
     /// 盯着请它退出的 App：退完了就好；在问就放上发起的那块屏等人答，答了取消就不再盯；
     /// 等满了还没退、也没在问，提示可以强制退出，之后再低频看一阵：它自己退了，提示就撤掉
     private func watchQuit(_ app: RunningApp, from id: ScreenID) {
+        let generation = workspaceGeneration
         watcher.watch(.quit(app.pid)) {
-            defer { self.state.quitting.remove(app.pid) }
+            defer { if generation == self.workspaceGeneration { self.state.quitting.remove(app.pid) } }
             let answer = await self.watcher.awaitAnswer(from: app.pid, within: Self.quitWait, done: { await !self.apps.isRunning(pid: app.pid) },
                                                         ask: self.asking(on: id))
             guard !Task.isCancelled else { return }
@@ -484,8 +577,9 @@ public final class DeskSet {
     /// 盯着请它关掉的窗口，同退出；等满了还在、也没在问，提示无响应。
     /// hides：按关闭前它在屏上，那么不在屏上了（飞书、微信关成了隐藏）也算关上
     private func watchClose(_ window: WindowInfo, hides: Bool, from id: ScreenID) {
+        let generation = workspaceGeneration
         watcher.watch(.close(window.key)) {
-            defer { self.state.closing.remove(window.key) }
+            defer { if generation == self.workspaceGeneration { self.state.closing.remove(window.key) } }
             let answer = await self.watcher.awaitAnswer(from: window.key.pid, within: Self.closeWait, done: {
                 guard await self.windows.exists(window.key) else { return true }
                 guard hides else { return false }
@@ -506,7 +600,9 @@ public final class DeskSet {
 
     /// App 在问用户：把问的那个窗口放上发起的那块屏，在手机上就能答
     private func asking(on id: ScreenID) -> (WindowInfo) async -> Void {
-        { [self] window in
+        let generation = workspaceGeneration
+        return { [self] window in
+            guard generation == workspaceGeneration, !state.clearing, !state.suspended else { return }
             Log.info("\(window.app) 在问，把 \(window.label) 放上屏（\(id)）")
             await placeAsking(window, on: id)
         }
@@ -515,8 +611,9 @@ public final class DeskSet {
     /// 排进队里再放，轮到它时才显示「正在打开」
     private func placeAsking(_ window: WindowInfo, on id: ScreenID) async {
         guard !Task.isCancelled else { return }
+        let generation = workspaceGeneration
         await lane.run {
-            guard let desk = self.desks[id] else { return }
+            guard generation == self.workspaceGeneration, !self.state.clearing, !self.state.suspended, let desk = self.desks[id] else { return }
             await desk.perform(.placing(window)) { await self.place(window, on: desk, zoom: false) }
         }.value
     }
@@ -583,7 +680,10 @@ public final class DeskSet {
         lane.run {
             let records = PlacedRecords(paths: self.env.paths)
             records.migrateLegacy()
+            let owned = Set(self.desks.values.flatMap { $0.ownedKeys + Array($0.state.brought) })
             for id in records.screens() {
+                if let key = RestoreRecord<PlacedRecord>(url: self.env.paths.placedRecord(for: id)).pending()?.window,
+                   owned.contains(key) { continue }
                 await (self.desks[id] ?? Desk(id: id, behavior: .touchScreen, env: self.env)).putBackLeftover()
             }
         }
@@ -607,7 +707,7 @@ public final class DeskSet {
         // 各屏还放着的、还原账上还欠着的窗口（放回时 App 卡住）归那本账还，别被别的账认走。
         // 屏撤了账还在（远程结束时 App 卡着）：按 placed/ 下的账算，不只看还在的屏
         let owed = PlacedRecords(paths: env.paths).screens().compactMap { RestoreRecord<PlacedRecord>(url: env.paths.placedRecord(for: $0)).pending()?.window }
-        let skip = Set(desks.values.compactMap(\.placedWindow) + owed)
+        let skip = Set(desks.values.flatMap(\.ownedKeys) + owed)
         guard let back = await env.leftBehind.nextReturn(skip: skip) else { return }
         let center = CGPoint(x: back.frame.midX, y: back.frame.midY)
         // 屏在不等于还在远程：常驻的主屏远程结束后还在，这时回来的窗口放回原位

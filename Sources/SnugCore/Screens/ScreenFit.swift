@@ -46,6 +46,9 @@ public struct ScreenFit: Equatable, Sendable, CustomStringConvertible {
 
     /// 高宽比
     public let ratio: Double
+    private var viewport: CGSize?
+    private var tablet = false
+    public var recentLimit: Int { tablet ? 7 : 4 }
     /// 基准宽度：App 资源库、能铺满的窗口都用它
     public let baseWidth: Int
     /// 登记的档位：基准宽度到最宽一档，每 10 点一档
@@ -69,11 +72,14 @@ public struct ScreenFit: Equatable, Sendable, CustomStringConvertible {
         case (.phone, .landscape):
             let points = device.points.map(Double.init) ?? Self.assumedPhonePoints
             self.init(ratio: points / (long * points / short - Self.clientLandscapeInsets), orientation: .landscape, width: nil)
+            viewport = CGSize(width: long * points / short, height: points)
         case (.tablet, _):
             let points = device.points.map(Double.init) ?? Self.assumedTabletPoints
             let across = orientation == .portrait ? points : long * points / short
             let ratio = orientation == .portrait ? long / short : short / long
             self.init(ratio: ratio, orientation: orientation, width: Int((across / Self.tabletScale).rounded()))
+            tablet = true
+            viewport = CGSize(width: across, height: across * ratio)
         case (.computer, .landscape):
             // 电脑的分辨率本来就是点（系统设置「显示器」里的那一档），照搬，和它本机看着一样大
             self.init(ratio: (short - Double(device.notch ?? 0)) / long, orientation: .landscape, width: device.height)
@@ -130,8 +136,21 @@ public struct ScreenFit: Equatable, Sendable, CustomStringConvertible {
         return widths.first { CGFloat($0) >= needed.rounded(.up) } ?? widths.last ?? current
     }
 
-    /// 屏上的点比设计尺寸大了几倍：Snug 自己的面板和手势阈值按它放大，在手机上看着、划着一样大。
-    /// 按短边算：手机竖屏是宽，横屏是高，横竖拿着一个点在手机上一样大；平板按 V10 的体感，660 宽时是 1.22 倍
+    /// AppKit 导航和 AX 可用区共用同一条边界。客户机软键盘没有可信占位信号。
+    public func navigation(screen: CGSize, folded: Bool) -> (width: CGFloat, scale: CGFloat) {
+        let client = viewport ?? screen
+        let scale = max(1, screen.height / max(client.height, 1))
+        let logical = Self.railWidth(screen: client, folded: folded, tablet: tablet)
+        return ((logical * scale).rounded(), scale)
+    }
+
+    public static func railWidth(screen: CGSize, folded: Bool, tablet: Bool = false) -> CGFloat {
+        guard tablet || screen.width > screen.height else { return 0 }
+        if folded { return 78 }
+        return screen.width < 740 || screen.height <= 370 ? 132 : 156
+    }
+
+    /// 小横条和手势阈值按屏幕短边缩放。
     public static func scale(screen: CGSize) -> CGFloat {
         min(screen.width, screen.height) / CGFloat(designWidth)
     }

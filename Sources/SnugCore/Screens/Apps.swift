@@ -87,6 +87,12 @@ public enum AppList {
 
     /// 在跑的 App 按最近用过排，和 iPhone 的多任务界面一样：App 按它最前面那个窗口排，App 里的窗口也按前后层次排。
     /// frontToBack 是屏上窗口从前到后的编号；不在里面的窗口（别的桌面上的）、没有窗口的 App 排后面，彼此保持原顺序
+    public static func missing(_ apps: [RunningApp], confirmed: [RunningApp]) -> [RunningApp] {
+        apps.filter { app in
+            !confirmed.contains { $0.pid == app.pid && $0.app.bundleID == app.app.bundleID }
+        }
+    }
+
     public static func ordered(_ apps: [RunningApp], frontToBack: [UInt32]) -> [RunningApp] {
         let rank = Dictionary(frontToBack.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         func position(_ window: WindowInfo) -> Int { rank[window.key.id] ?? Int.max }

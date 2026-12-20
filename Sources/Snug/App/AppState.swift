@@ -30,6 +30,7 @@ final class AppState {
     var streamedDisplay: DisplayID?
     /// 各块屏上的状态（DeskSet 写）
     var desks = DeskSet.State()
+    var workspaceRevision = 0
     /// 手势翻译要开却没开起来（建事件监听失败）
     var gesturesFailed = false
     var accessibilityTrusted = false
@@ -128,6 +129,7 @@ protocol AppIntents: AnyObject, Sendable {
     func quitLegacyApp()
     /// 不等重连窗口，立即结束本次远程（断开后的重连等待期里才有意义，issue #29）
     func endSessionNow()
+    func returnToTouch(_ id: ScreenID)
     func quit()
     /// 指示条上的相机键（截图）
     func setScreenshot(_ on: Bool)
@@ -145,6 +147,8 @@ protocol TouchIntents: AnyObject, Sendable {
     func close(_ window: WindowInfo)
     func dismissNotice()
     func showList()
+    func fold(_ folded: Bool)
+    func useDesktop()
     func returnToPlaced()
     func putBack()
     /// 电脑屏资源库里的「还原」：把 Snug 挪过来的这个窗口放回原处

@@ -286,8 +286,12 @@ final class FakeWindows: WindowControl {
         w.info ?? WindowInfo(key: key, app: "App\(key.pid)", bundleID: nil, title: "")
     }
 
+    let beforeList = Locked<(@MainActor @Sendable () -> Void)?>(nil)
+
     func shownWindows(of pid: Int32) async -> [WindowInfo] {
-        state.withLock { $0 }.filter { $0.key.pid == pid && shown($0.value) }
+        let hook = beforeList.withLock { $0 }
+        await hook?()
+        return state.withLock { $0 }.filter { $0.key.pid == pid && shown($0.value) }
             .sorted { $0.key.id < $1.key.id }.map { info($0.key, $0.value) }
     }
 
@@ -349,8 +353,11 @@ final class FakeWindows: WindowControl {
     }
 
     /// 切全屏：和另一个样子对换（退出全屏变回平时的位置，进全屏变回整屏）
+    private let stateRefusal = Locked(false)
+    func refuseStateChange(_ on: Bool) { stateRefusal.withLock { $0 = on } }
+
     func setFullScreen(_ window: WindowKey, _ on: Bool) async {
-        guard reachable else { return }
+        guard reachable, !stateRefusal.withLock({ $0 }) else { return }
         journal.add("fullscreen \(window.id) \(on ? "on" : "off")\(mark)")
         state.withLock {
             guard var w = $0[window], w.fullScreen != on else { return }
@@ -361,12 +368,17 @@ final class FakeWindows: WindowControl {
     }
 
     func setMinimized(_ window: WindowKey, _ on: Bool) async {
-        guard reachable else { return }
+        guard reachable, !stateRefusal.withLock({ $0 }) else { return }
         journal.add("minimize \(window.id) \(on ? "on" : "off")\(mark)")
         state.withLock { $0[window]?.minimized = on }
     }
 
-    func focus(_ window: WindowKey) async { journal.add("focus \(window.id)") }
+    private let refusedFocus = Locked<WindowKey?>(nil)
+    func refuseFocus(_ key: WindowKey) { refusedFocus.withLock { $0 = key } }
+    func focus(_ window: WindowKey) async -> Bool {
+        journal.add("focus \(window.id)")
+        return refusedFocus.withLock { $0 != window }
+    }
 
     func zoom(_ window: WindowKey, steps: Int) async -> Bool {
         guard reachable, !zoomBlocked.withLock({ $0 }), self.window(window) != nil else { return false }

@@ -1,8 +1,8 @@
 // 一块屏上的事，每块屏一个：放着哪个窗口、App 资源库露没露、正在做什么、有什么提示，都是这块屏自己的。
 // 窗口怎么放上来、放回去，字号怎么改，屏用哪一档（ScreenFit）：手机、平板屏上窗口铺满、宽度跟着屏上显示的东西走，
-// 露着列表是基准宽度，放着窗口是那个窗口要的一档；电脑屏上窗口只挪过来居中，不铺满、不调字号、不换档，可以挪过来好几个。
+// 首页沿用当前窗口的宽度；电脑屏上窗口只挪过来居中，不铺满、不调字号、不换档，可以挪过来好几个。
 // 不建屏、不撤屏；换档经 ScreenSet。
-// 隔离：只动放上来的窗口。每一处改动先记账再动手，还原成功才销账（触屏一块屏一份账，电脑屏挪过来的窗口一个一份）；
+// 隔离：只动放上来的窗口。每一处改动先记账再动手，还原成功才销账（每个窗口独立记账）；
 // 没销的账（Snug 崩溃、App 卡住没放成）在下次启动（DeskSet.recover）、或下次在这块屏上放窗口之前按账还原，
 // 不会被新的记录盖掉。窗口在 Snug 之外没了，账转成留下的账（LeftBehind），它带着屏上的大小回来时再还。
 // 方法都在 DeskSet 的队里调用，一个做完再做下一个
@@ -17,6 +17,11 @@ public final class Desk {
         public var behavior = ScreenBehavior.touchScreen
         /// 屏上的窗口
         public var placed: Placed?
+        /// 只保存窗口身份和系统提供的标题，正文、光标和历史留在原应用。
+        public var recent: [WindowInfo] = []
+        public var folded = false
+        public var desktop = false
+        public var waitingForReplacement = false
         /// 电脑屏上 Snug 挪过来、还记着原处的窗口：资源库里可以一键还原
         public var brought: Set<WindowKey> = []
         /// 屏上露着 App 资源库。没放窗口时总是露着
@@ -102,6 +107,7 @@ public final class Desk {
     var onChange: (() -> Void)?
     /// 这块屏还要不要：不要了（远程结束、关了开关、在手机上退出）就不再等 App 的新窗口，排在后面的撤屏不能干等
     var wanted = true
+    var invalidated = false
 
     private let env: DeskEnvironment
     private var screens: ScreenSet { env.screens }
@@ -112,6 +118,27 @@ public final class Desk {
     private var brought: [WindowKey: PlacedRecord] = [:] {
         didSet { state.brought = Set(brought.keys) }
     }
+    struct Snapshot {
+        var state: State
+        var settings: [WindowKey: (zoom: Int, width: Int)]
+    }
+
+    private var saved: [WindowKey: (zoom: Int, width: Int)] = [:]
+    var snapshot: Snapshot {
+        var copy = Snapshot(state: state, settings: saved)
+        for p in Array(parked.values) + [placement].compactMap({ $0 }) {
+            copy.settings[p.window.key] = (p.record.zoom, p.width)
+        }
+        return copy
+    }
+    private var parked: [WindowKey: Placement] = [:]
+    var ownedKeys: [WindowKey] {
+        (Array(parked.keys) + [placedWindow].compactMap { $0 }).sorted(by: Self.order)
+    }
+    func record(for key: WindowKey) -> PlacedRecord? {
+        key == placedWindow ? placement?.record : parked[key]?.record
+    }
+
     private var placement: Placement? {
         didSet {
             state.placed = placement.map { Placed(window: $0.window, zoom: $0.record.zoom) }
@@ -136,7 +163,6 @@ public final class Desk {
 
     /// 放在这块屏上的窗口
     var placedWindow: WindowKey? { placement?.window.key }
-    var placedRecord: PlacedRecord? { placement?.record }
     var watchesReplacement: Bool { replaced != nil }
 
     // MARK: 状态
@@ -187,6 +213,7 @@ public final class Desk {
 
     /// 轮到这个号：开始、做完、收掉
     func perform(_ ticket: Ticket, _ body: () async -> Void) async {
+        guard !invalidated else { return cancel(ticket) }
         start(ticket)
         await body()
         end()
@@ -202,7 +229,7 @@ public final class Desk {
     private func showWork() { state.work = running ?? queued.first?.work }
 
     func setNotice(_ notice: Notice?) { state.notice = notice }
-    func showListNow() { state.listVisible = true }
+    func showListNow() { state.listVisible = true; replaced = nil; state.waitingForReplacement = false }
 
     /// 屏幕模块里这块屏的状态变了。新屏从干净的提示开始：没屏时轮到的动作（比如盯着的退出排进队的放对话框）会留下提示
     func screenChanged(_ screen: ScreenSet.State) {
@@ -222,6 +249,7 @@ public final class Desk {
     /// zoom 为 false：放的是在问用户的窗口（对话框、挂着 sheet 的文档），不调字号，按键会被对话框挡下。
     /// handover：从别的屏转过来（见 DeskSet.pull）
     func place(_ window: WindowInfo, zoom: Bool = true, from handover: Handover? = nil) async {
+        guard wanted, !invalidated else { return }
         guard behavior.touch else { return await bring(window, from: handover) }
         let started = timeline.now
         guard let display = readyDisplay(for: "放 \(window.label)") else {
@@ -232,16 +260,31 @@ public final class Desk {
             await reveal()
             return
         }
-        guard let look = await clearScreen(for: window),
+        if var previous = parked[window.key] {
+            guard let look = await reach(window) else { return }
+            if look.minimized { await windows.setMinimized(window.key, false) }
+            if screens.width(id) != previous.width || previous.settled?.matches(look.frame) != true {
+                guard await fill(&previous) != nil else {
+                    await restoreFocus()
+                    state.notice = await env.unreachable(window)
+                    return
+                }
+            }
+            if !(await activate(previous)) { await restoreFocus() }
+            return
+        }
+        guard let look = await prepare(window),
               var next = await recordPlacement(window, look: look, zoom: zoom, from: handover),
               let got = await land(&next) else { return }
         let was = look.fullScreen ? "（原来全屏）" : look.minimized ? "（原来最小化）" : ""
         let took = String(format: "%.1f", timeline.now - started)
-        let fill = describeFill(got, in: screens.windowArea(id, withHomeBar: true), width: screens.width(id) ?? next.width)
+        let fill = describeFill(got, in: workArea, width: screens.width(id) ?? next.width)
         Log.info("\(window.label) 放上屏 #\(display)（\(took)s）：原位 \(next.record.original.short)\(was)，\(fill)")
 
         // 带着字号回来的不重复放大，只补差的那几级
-        let steps = env.zoomBook.steps(for: window.bundleID, default: env.defaultZoom) - next.record.zoom
+        let target = saved.removeValue(forKey: window.key)?.zoom
+            ?? env.zoomBook.steps(for: window.bundleID, default: env.defaultZoom)
+        let steps = target - next.record.zoom
         guard zoom, steps != 0 else { return }
         // 窗口已经在屏上了，剩下的只是调字号
         advance(to: .zooming)
@@ -249,19 +292,15 @@ public final class Desk {
         await changeZoom(by: steps)
     }
 
-    /// 放窗口第一段，腾出屏：先确认要放的窗口够得着，再放回屏上现在那个、上次没放回去的那个。
-    /// 点到刚关掉的卡片，不能先把现在的拆了、两头落空；放回不了（App 卡住）就不放：两个窗口会叠在屏上，还原记录也只记得住一个。
-    /// 成了交回要放的窗口此刻的样子（放回别的窗口可能动到它，重新读）
-    private func clearScreen(for window: WindowInfo) async -> WindowLook? {
+    /// 先核实目标。上次未能归还的记录必须先处理，不能覆盖原始位置。
+    private func prepare(_ window: WindowInfo) async -> WindowLook? {
         guard await reach(window) != nil else { return nil }
-        if let p = placement, await !returnToOriginal(p) {
-            Log.warn("\(p.window.label) 放不回去，先不换成 \(window.label)")
-            state.notice = .windowUnresponsive(app: p.window.app)
+        if let stuck = await putBackLeftover() {
+            state.notice = .windowUnresponsive(app: stuck.app)
             return nil
         }
-        if let stuck = await putBackLeftover() {
-            Log.warn("\(stuck.label) 还放不回去，先不放 \(window.label)")
-            state.notice = .windowUnresponsive(app: stuck.app)
+        if let old = ledger(for: window.key).pending(), await putBack(old) != nil {
+            state.notice = .windowUnresponsive(app: old.app)
             return nil
         }
         return await reach(window)
@@ -277,7 +316,10 @@ public final class Desk {
         let record = inherited ?? owed?.record ?? PlacedRecord(
             window: window.key, app: window.app, label: window.label, original: env.originalFrame(look.frame),
             wasFullScreen: look.fullScreen, wasMinimized: look.minimized, bundleID: window.bundleID, title: window.title)
-        var next = Placement(window: window, record: record, width: screenFit.baseWidth, known: known, asking: !zoom)
+        let priorWidth = saved[window.key]?.width
+        var next = Placement(window: window, record: record,
+                             width: priorWidth.flatMap { screenFit.widths.contains($0) ? $0 : nil } ?? screenFit.baseWidth,
+                             known: known, asking: !zoom)
         guard write(next.record) else {
             state.notice = .recordUnwritable
             return nil
@@ -302,21 +344,63 @@ public final class Desk {
     /// 放窗口第三段，铺上屏：先按基准宽度铺，App 卡在自己的最小尺寸上时换档再铺；这时列表还盖着（「正在打开」）。
     /// 铺不上就按账放回去、露出列表，交回 nil
     private func land(_ next: inout Placement) async -> CGRect? {
-        placement = next
         guard let got = await fill(&next) else {
             let notice = await env.unreachable(next.window)
             Log.warn("\(next.window.label) 挪不上屏（\(Self.reason(notice, gone: "刚关了"))），放回去")
-            placement = nil
             await putBack(next.record)
-            // 露着列表：屏可能停在铺的中途换过的那一档
-            await matchWidth()
+            await restoreFocus()
             state.notice = notice
             return nil
         }
-        placement = next
-        await windows.focus(next.window.key)
-        state.listVisible = false
+        guard await activate(next) else {
+            await putBack(next.record)
+            await restoreFocus()
+            return nil
+        }
         return got
+    }
+
+    /// 短断时已经还原窗口。只重取同一会话仍存在的窗口，重连不启动应用。
+    func resume(_ snapshot: Snapshot) async {
+        state.folded = snapshot.state.folded
+        state.desktop = snapshot.state.desktop
+        for window in snapshot.state.recent {
+            guard wanted, !invalidated else { return }
+            // 原本最小化的窗口不在可见窗口列表里，按 PID 和窗口号同时核实。
+            guard await windows.exists(window.key) else { continue }
+            saved[window.key] = snapshot.settings[window.key]
+            state.recent.append(window)
+        }
+        if let current = snapshot.state.placed, state.recent.contains(where: { $0.key == current.window.key }) {
+            await place(current.window)
+        }
+        if snapshot.state.listVisible { showListNow() }
+    }
+
+    private func restoreFocus() async {
+        await matchWidth()
+        guard !state.listVisible, let current = placement else { return }
+        await refill(because: "切换失败")
+        await windows.focus(current.window.key)
+    }
+
+    private func activate(_ next: Placement) async -> Bool {
+        guard wanted, !invalidated, await windows.focus(next.window.key) else {
+            state.notice = await env.unreachable(next.window)
+            return false
+        }
+        if let current = placement { parked[current.window.key] = current }
+        parked[next.window.key] = nil
+        placement = next
+        replaced = nil
+        state.waitingForReplacement = false
+        state.closeButton = next.closeButton
+        if !state.recent.suffix(screenFit.recentLimit).contains(where: { $0.key == next.window.key }) {
+            state.recent.removeAll { $0.key == next.window.key }
+            state.recent.append(next.window)
+        }
+        state.listVisible = false
+        return true
     }
 
     /// 电脑屏：把窗口挪到这块屏上居中，大小不超过这块屏；不铺满、不调字号。先记账再动手：远端的人看不见别的屏、拖不回去，
@@ -370,25 +454,54 @@ public final class Desk {
     }
 
     /// 把屏上的窗口交出去（接手的屏写下账的那一刻，见 Handover）：不还原，露出列表；这边的账等 transferred 再销
-    func handOver() {
-        placement = nil
-        state.listVisible = true
+    func handOver(_ key: WindowKey) {
+        state.recent.removeAll { $0.key == key }
+        saved[key] = nil
+        if key == placedWindow {
+            placement = nil
+            state.listVisible = true
+        } else {
+            parked[key] = nil
+        }
     }
 
     /// 窗口交出去了：账由接手的屏管（铺上了接着管，没铺上已按账放回、或留着下次再放），这边的销掉，屏换回基准宽度
-    func transferred() async {
-        settleRecord()
+    func transferred(_ key: WindowKey) async {
+        settleRecord(ledger(for: key))
         await matchWidth()
     }
 
     // MARK: 屏幕适配
 
     /// 屏此刻的比例：选档只能在屏上登记的档位里选。换比例还没轮到、或者没换成时，它和要的不一样
+    private var workArea: CGRect? {
+        guard let size = screens.bounds(id)?.size else { return nil }
+        if state.desktop { return screens.windowArea(id, withHomeBar: false) }
+        let width = screenFit.navigation(screen: size, folded: state.folded).width
+        guard width > 0 else { return screens.windowArea(id, withHomeBar: true) }
+        guard let visible = screens.windowArea(id, withHomeBar: false), visible.width > width else { return nil }
+        return visible.divided(atDistance: width, from: .minXEdge).remainder
+    }
+
+    func navigation(folded: Bool, desktop: Bool) async {
+        guard behavior.touch, !invalidated else { return }
+        state.folded = folded
+        state.desktop = desktop
+        for key in parked.keys { parked[key]?.settled = nil }
+        guard var current = placement else { return }
+        current.settled = nil
+        if !state.listVisible || desktop {
+            if await fill(&current) == nil { state.notice = .windowUnresponsive(app: current.window.app) }
+            await windows.focus(current.window.key)
+        }
+        placement = current
+    }
+
     private var screenFit: ScreenFit { screens.fit(id) ?? .standard }
 
-    /// 屏该用哪一档：露着列表（或没放窗口）是基准宽度，放着窗口是它那一档
+    /// 首页沿用最近窗口的档位，避免来回换档。
     private var wantedWidth: Int {
-        guard let p = placement, !state.listVisible else { return screenFit.baseWidth }
+        guard let p = placement else { return screenFit.baseWidth }
         return p.width
     }
 
@@ -403,16 +516,15 @@ public final class Desk {
     @discardableResult
     private func fill(_ p: inout Placement) async -> CGRect? {
         await screens.setWidth(id, p.width)
-        guard let area = screens.windowArea(id, withHomeBar: true), let got = await moveOnto(p.window, area) else { return nil }
+        guard let area = workArea, let got = await moveOnto(p.window, area) else { return nil }
         p.settled = got
         // App 关窗时存下的就是这个大小：窗口在 Snug 之外没了，凭它认出回来的是不是它
         p.record.filled = got
         write(p.record)
-        if p.asking {
-            state.closeButton = nil
-        } else {
-            state.closeButton = await windows.closeButton(p.window.key).map { CloseButton(frame: $0, window: p.window.key.id, windowFrame: got) }
+        p.closeButton = p.asking ? nil : await windows.closeButton(p.window.key).map {
+            CloseButton(frame: $0, window: p.window.key.id, windowFrame: got)
         }
+        if p.window.key == placedWindow { state.closeButton = p.closeButton }
         // 原点已落在区域上（moveOnto），尺寸大于区域就是被 App 的最小尺寸夹住了
         guard let current = screens.width(id) else { return got }
         let width = screenFit.width(toFit: got.size, in: area.size, at: current)
@@ -452,13 +564,16 @@ public final class Desk {
         // 先换档：App 一时读不到时 refill 什么都不做，档位也得对；换档触发的复查会在 App 恢复后补铺
         await screens.setWidth(id, p.width)
         await refill(because: "回到窗口")
+        guard await windows.focus(p.window.key) else {
+            state.notice = await env.unreachable(p.window)
+            return
+        }
         state.listVisible = false
-        await windows.focus(p.window.key)
     }
 
     /// 屏幕配置变了：屏还是不是该用的那一档、窗口还铺不铺满
     func recheck() async {
-        guard screens.display(id) != nil else { return }
+        guard screens.display(id) != nil, !state.desktop else { return }
         if state.listVisible { await matchWidth() } else { await refill(because: "屏幕配置变了") }
     }
 
@@ -482,6 +597,10 @@ public final class Desk {
             return
         }
         state.notice = .reshaped
+        for key in parked.keys {
+            parked[key]?.width = screenFit.baseWidth
+            parked[key]?.settled = nil
+        }
         guard var p = placement else { return }
         // 窗口要的档位按新比例从基准宽度重新找；忘掉上次挪完的样子，露出来时一定重新铺
         p.width = screenFit.baseWidth
@@ -497,9 +616,25 @@ public final class Desk {
 
     /// 放回原位、回到 App 资源库，返回放回去了没有。restoringState 为 false 时不恢复全屏、最小化（马上要关的窗口）。
     /// 没放回去时窗口还在屏上，照旧算放着（字号按实际缩回了多少算），还原记录也留着
-    func returnToOriginal(restoringState: Bool = true) async -> Bool {
-        guard let p = placement else { return true }
-        return await returnToOriginal(p, restoringState: restoringState)
+    func returnWindow(_ key: WindowKey, restoringState: Bool = true) async -> Bool {
+        if let p = placement, p.window.key == key {
+            return await returnToOriginal(p, restoringState: restoringState)
+        }
+        guard var p = parked[key] else { return true }
+        if let left = await putBack(p.record, restoringState: restoringState) {
+            p.record = left
+            parked[key] = p
+            return false
+        }
+        handOver(key)
+        return true
+    }
+
+    func returnWindows(of pid: Int32) async -> Bool {
+        for key in ownedKeys where key.pid == pid {
+            guard await returnWindow(key) else { return false }
+        }
+        return true
     }
 
     private func returnToOriginal(_ p: Placement, restoringState: Bool = true) async -> Bool {
@@ -509,8 +644,7 @@ public final class Desk {
             placement = p
             return false
         }
-        placement = nil
-        state.listVisible = true
+        handOver(p.window.key)
         return true
     }
 
@@ -528,6 +662,16 @@ public final class Desk {
     func vacate() async {
         if let p = placement { await putBack(p.record) }
         placement = nil
+        for key in parked.keys.sorted(by: Self.order) {
+            if let p = parked[key] { await putBack(p.record) }
+        }
+        parked = [:]
+        saved = [:]
+        state.recent = []
+        replaced = nil
+        state.waitingForReplacement = false
+        state.folded = false
+        state.desktop = false
         for key in brought.keys.sorted(by: Self.order) {
             if let record = brought[key] { await putBack(record) }
         }
@@ -553,19 +697,21 @@ public final class Desk {
         guard let got = await windows.move(record.window, to: target) else {
             return await stuckOrGone(record, "挪不动")
         }
+        guard got.matches(target) else {
+            Log.warn("窗口还原位置或大小不符，保留原记录供下次恢复")
+            return record
+        }
         if restoringState, record.wasFullScreen {
             await timeline.sleep(Self.settleDelay)
             await windows.setFullScreen(record.window, true)
+            guard await windows.look(record.window)?.fullScreen == true else { return await stuckOrGone(record, "未恢复全屏") }
         } else if restoringState, record.wasMinimized {
             await windows.setMinimized(record.window, true)
+            guard await windows.look(record.window)?.minimized == true else { return await stuckOrGone(record, "未恢复最小化") }
         }
         settleRecord(ledger(for: record.window))
-        if got.matches(target) {
-            let restored = !restoringState ? "" : record.wasFullScreen ? "并恢复全屏" : record.wasMinimized ? "并最小化" : ""
-            Log.info("\(record.label) 已放回原位\(restored)\(zoom != 0 ? "，字号缩回 \(zoom) 级" : "")")
-        } else {
-            Log.warn("\(record.label) 放回没对上：目标 \(target.short)，实际 \(got.short)")
-        }
+        let restored = !restoringState ? "" : record.wasFullScreen ? "并恢复全屏" : record.wasMinimized ? "并最小化" : ""
+        Log.info("\(record.label) 已放回原位\(restored)\(zoom != 0 ? "，字号缩回 \(zoom) 级" : "")")
         return nil
     }
 
@@ -573,7 +719,7 @@ public final class Desk {
     /// 放下一个窗口之前必须先做，不然新记录会把它的原位和字号永远盖掉。返回仍然放不回去的那条
     @discardableResult
     func putBackLeftover() async -> PlacedRecord? {
-        guard placement == nil, let record = ledger.pending() else { return nil }
+        guard let record = ledger.pending(), !ownedKeys.contains(record.window) else { return nil }
         guard await windows.exists(record.window) else {
             Log.info("还原记录里的 \(record.label) 已经不在了（App 退出或窗口关了），等它回来再还")
             await leaveBehind(record)
@@ -605,20 +751,32 @@ public final class Desk {
     // MARK: 核对
 
     /// 要不要核对：放着窗口（电脑屏是挪过来的还记着账）、没在做别的
-    var needsVerify: Bool { (placement != nil || !brought.isEmpty) && state.work == nil }
+    var needsVerify: Bool { (placement != nil || !state.recent.isEmpty || !parked.isEmpty || !brought.isEmpty) && state.work == nil }
 
     /// 定期核对（DeskSet 排进队里调）：屏上的窗口被关掉了，就回到 App 资源库。只认窗口服务器的结论：App 一时没响应不算关了。
     /// 窗口还在却不在屏上（被最小化、App 被隐藏、关成了隐藏），屏上只剩空桌面：也回到列表，
     /// 但它照旧算放着、还原记录留着，可以返回它、还原或换一个
     func verify() async {
         guard behavior.touch else { return await verifyBrought() }
+        // 短断后后台窗口只记身份，第一次点击前还没有放置记录。
+        let active = ownedKeys
+        for window in state.recent where !active.contains(window.key) {
+            if await !windows.exists(window.key) { handOver(window.key) }
+        }
+        for key in parked.keys.sorted(by: Self.order) {
+            if let p = parked[key], await !windows.exists(key) {
+                handOver(key)
+                await leaveBehind(p.record)
+            }
+        }
         guard let p = placement else { return }
         guard await windows.exists(p.window.key) else {
             Log.info("屏上的 \(p.window.label) 在 UUFlow 之外关了，回到 App 资源库")
-            placement = nil
-            state.listVisible = true
+            handOver(p.window.key)
             replaced = (p.window.key.pid, p.known.union([p.window.key]), timeline.now + Self.replaceWait)
             await leaveBehind(p.record)
+            state.waitingForReplacement = true
+            await followReplacement()
             await matchWidth()
             return
         }
@@ -671,11 +829,12 @@ public final class Desk {
         guard let r = replaced else { return }
         guard placement == nil, timeline.now < r.until else {
             replaced = nil
+            state.waitingForReplacement = false
             return
         }
         guard screens.display(id) != nil, let next = await windows.shownWindows(of: r.pid).first(where: { !r.known.contains($0.key) }) else { return }
         Log.info("\(next.app) 换了个窗口，接着放上屏：\(next.label)")
-        if await placeOnItsOwn(next) { replaced = nil }
+        if await placeOnItsOwn(next) { replaced = nil; state.waitingForReplacement = false }
     }
 
     /// 后台自动放上屏（App 换了个窗口、窗口回到了屏上）：用户已经点了别的动作就让出，返回 false；
@@ -765,7 +924,11 @@ public final class Desk {
 
     /// 这笔账记在哪：触屏一块屏一份，电脑屏挪过来的窗口一个一份
     private func ledger(for window: WindowKey) -> RestoreRecord<PlacedRecord> {
-        behavior.touch ? ledger : RestoreRecord(url: env.paths.broughtRecord(for: id, window: window))
+        let individual = RestoreRecord<PlacedRecord>(url: env.paths.broughtRecord(for: id, window: window))
+        guard behavior.touch else { return individual }
+        // 第一个窗口沿用旧账。之后的窗口各有一份，第一份销账也不能改变其他账的路径。
+        if let current = ledger.pending() { return current.window == window ? ledger : individual }
+        return individual.pending() == nil ? ledger : individual
     }
 
     /// 挪过来的几个窗口按固定的顺序处理，日志和测试都好对
@@ -804,4 +967,5 @@ private struct Placement {
     var known: Set<WindowKey> = []
     /// 在问用户的窗口（挂着「要存储吗」）：不调字号，也不拦它的关闭按钮
     var asking = false
+    var closeButton: CloseButton?
 }

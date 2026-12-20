@@ -105,22 +105,24 @@ struct DeskSetTests {
         #expect(rig.windows.window(ghostty.key)?.zoom == 0)
     }
 
-    @Test("转过去时 B 屏原来那个窗口放不回去（App 卡住）：不转，窗口留在 A 屏上，A 照旧认它、账照旧")
-    func transferBlockedByStuckTarget() async throws {
+    @Test("目标屏后台窗口卡住时也能转入，原来的两份账各自保留")
+    func transferWithStuckBackground() async throws {
         let rig = try Rig()
         await rig.readyTwo()
         await rig.pull(ghostty)
         rig.set.pull(finder, on: second)
         await rig.set.idle()
-        let before = rig.record(of: .phone)
         rig.windows.refuseMoves { key, _ in key == finder.key }
         rig.set.pull(ghostty, on: second)
         await rig.set.idle()
-        #expect(rig.placed(on: .phone) == ghostty)
-        #expect(rig.set.state.desks[.phone]?.listVisible == false)
-        #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
-        #expect(rig.record(of: .phone) == before)
-        #expect(rig.set.state.desks[second]?.notice == .windowUnresponsive(app: finder.app))
+        #expect(rig.placed(on: .phone) == nil)
+        #expect(rig.placed(on: second) == ghostty)
+        #expect(rig.windows.window(ghostty.key)?.frame == rig.secondArea)
+        #expect(rig.brought(ghostty, on: second)?.original == ghosttyHome)
+        #expect(rig.record(of: second)?.original == finderHome)
+        rig.set.pull(finder, on: .phone)
+        await rig.set.idle()
+        #expect(rig.placed(on: second) == ghostty)
     }
 
     @Test("转过去时铺到 B 屏那一下挪不动：B 按跟过来的账放回原位，A 的那份一起销，之后不再还一遍")
@@ -593,6 +595,10 @@ struct DeskSetTests {
         let memo = WindowInfo(key: WindowKey(pid: 35, id: 55), app: "文本编辑", bundleID: "com.apple.TextEdit", title: "t2")
         rig.windows.add(memo.key, frame: CGRect(x: main.x + 300, y: main.y + 300, width: 500, height: 300), info: memo)
         await rig.pull(memo)
+        #expect(rig.windows.window(notes.key)?.frame == phoneArea)
+        await rig.pull(notes)
+        rig.desk.putBack()
+        await rig.desk.idle()
         #expect(rig.windows.window(notes.key)?.frame == home.offsetBy(dx: main.x, dy: main.y))
     }
 

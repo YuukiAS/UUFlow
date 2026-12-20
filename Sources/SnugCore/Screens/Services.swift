@@ -66,7 +66,8 @@ public protocol WindowControl: Sendable {
     /// 设好后等动画走完再返回
     func setMinimized(_ window: WindowKey, _ on: Bool) async
     /// 提到最前并激活它的 App（最小化的先还原）：手机上敲的字才会进这个窗口
-    func focus(_ window: WindowKey) async
+    @discardableResult
+    func focus(_ window: WindowKey) async -> Bool
     /// 给窗口所在的 App 发 ⌘= / ⌘-（steps 为负就缩小）。找不到窗口就不发，返回 false
     @discardableResult
     func zoom(_ window: WindowKey, steps: Int) async -> Bool

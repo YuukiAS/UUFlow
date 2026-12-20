@@ -54,20 +54,19 @@ struct DeskTests {
         #expect(rig.desk.state.placed?.zoomable == false)
     }
 
-    @Test("换一个窗口：旧窗口先缩回字号、回原位，再放新的")
+    @Test("换窗口只放新窗口，原窗口保留自己的字号和原位记录")
     func switchWindows() async throws {
         let rig = try Rig()
         await rig.ready()
         await rig.pull(ghostty)
         rig.journal.clear()
         await rig.pull(finder)
-        #expect(rig.journal.all == [
-            "zoom 7 -2 ✎", "move 7 \(ghosttyHome.short) ✎",
-            "move 8 \(phoneArea.short) ✎", "focus 8",
-        ])
-        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
-        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
-        #expect(rig.record?.window == finder.key)
+        #expect(rig.journal.all == ["move 8 \(phoneArea.short) ✎", "focus 8"])
+        #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        #expect(rig.record?.original == ghosttyHome)
+        let secondary = RestoreRecord<PlacedRecord>(url: rig.paths.broughtRecord(for: .phone, window: finder.key))
+        #expect(secondary.pending()?.original == finderHome)
     }
 
     @Test("原来全屏的窗口：先记账再退出全屏，原位改记成退出全屏后的平时位置；放回时回到那里再进全屏")
@@ -125,7 +124,7 @@ struct DeskTests {
         #expect(rig.record == nil)
     }
 
-    @Test("换窗口时原来那个放不回去：不换（两个会叠在手机屏上，记录也只记得住一个），提示原来那个无响应")
+    @Test("目标无法移动时，原窗口和还原记录保留，提示目标无响应")
     func switchBlockedByStuckWindow() async throws {
         let rig = try Rig()
         await rig.ready()
@@ -133,7 +132,7 @@ struct DeskTests {
         rig.windows.blockMoves()
         await rig.pull(finder)
         #expect(rig.desk.state.placed?.window == ghostty)
-        #expect(rig.desk.state.notice == .windowUnresponsive(app: "Ghostty"))
+        #expect(rig.desk.state.notice == .windowUnresponsive(app: "Finder"))
         #expect(rig.record?.window == ghostty.key)
         #expect(rig.windows.window(finder.key)?.frame == finderHome)
         #expect(rig.desk.state.work == nil)
@@ -317,6 +316,8 @@ struct DeskTests {
         #expect(rig.record?.zoom == 3)
         #expect(rig.desk.state.placed?.zoom == 3)
 
+        rig.desk.putBack()
+        await rig.desk.idle()
         await rig.pull(finder)
         rig.journal.clear()
         await rig.pull(ghostty)
@@ -545,6 +546,8 @@ struct DeskTests {
         rig.desk.zoom(by: 1)
         await rig.desk.idle()
         rig.desk.setDefaultZoom(1)
+        rig.desk.putBack()
+        await rig.desk.idle()
         await rig.pull(finder)
         rig.journal.clear()
         await rig.pull(ghostty)
@@ -633,7 +636,7 @@ struct DeskTests {
         #expect(rig.journal.all.isEmpty)
     }
 
-    @Test("放着宽窗口时回到列表：列表马上露出来、手机屏换回 540；点返回再换过去、重新铺满，然后收起列表")
+    @Test("放着宽窗口时回到列表：列表沿用当前宽度，点返回时按需铺满，然后收起列表")
     func listAndBackWithWideWindow() async throws {
         let rig = try Rig()
         rig.windows.setMinSize(finder.key, width: 740)
@@ -643,13 +646,13 @@ struct DeskTests {
         rig.desk.showList()
         #expect(rig.desk.state.listVisible)
         await rig.desk.idle()
-        #expect(rig.journal.all == ["width 101 540"])
+        #expect(rig.journal.all.isEmpty)
         rig.windows.setFrame(finder.key, CGRect(x: 2000, y: 25, width: 740, height: 500))   // 屏变窄时系统挪了它
         rig.journal.clear()
         rig.desk.returnToPlaced()
         await rig.desk.idle()
         let wide = FakeDisplays.area(width: 740)
-        #expect(rig.journal.all == ["width 101 740", "move 8 \(wide.short) ✎", "focus 8"])
+        #expect(rig.journal.all == ["move 8 \(wide.short) ✎", "focus 8"])
         #expect(rig.desk.state.listVisible == false)
     }
 
@@ -668,7 +671,7 @@ struct DeskTests {
         #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
     }
 
-    @Test("宽窗口放回原位、被藏起来：回到列表，手机屏换回 540")
+    @Test("宽窗口还原后回到基准档，临时隐藏时保留宽度")
     func wideWindowLeaves() async throws {
         let rig = try Rig()
         rig.windows.setMinSize(finder.key, width: 740)
@@ -683,7 +686,7 @@ struct DeskTests {
         rig.desk.verifyPlacement()
         await rig.desk.idle()
         #expect(rig.desk.state.listVisible)
-        #expect(rig.displays.widths[101] == 540)
+        #expect(rig.displays.widths[101] == 740)
     }
 
     @Test("换档没成（帮手进程失败）：照原来那一档放，不一直往上换；下次屏幕配置变化时再换")
@@ -731,7 +734,7 @@ struct DeskTests {
         #expect(rig.desk.state.placed?.window == far)
     }
 
-    @Test("在列表里调字号：列表露着时不换档、不补铺；返回窗口时再换过去")
+    @Test("在列表里调字号不换档，回到窗口时仍保留宽度")
     func zoomFromList() async throws {
         let rig = try Rig()
         rig.windows.setMinSize(ghostty.key, width: 740)
@@ -743,7 +746,7 @@ struct DeskTests {
         rig.desk.zoom(by: 1)
         await rig.desk.idle()
         #expect(rig.journal.all == ["zoom 7 +1 ✎"])
-        #expect(rig.displays.widths[101] == 540)
+        #expect(rig.displays.widths[101] == 740)
         rig.desk.returnToPlaced()
         await rig.desk.idle()
         #expect(rig.displays.widths[101] == 740)

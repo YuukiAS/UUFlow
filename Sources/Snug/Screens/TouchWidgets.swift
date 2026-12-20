@@ -21,7 +21,7 @@ struct AppRowLabel: View {
     let icon: NSImage
     let title: String
     let subtitle: String
-    var subtitleColor = Color.secondary
+    var subtitleColor = Color.primary.opacity(0.78)
 
     var body: some View {
         HStack(spacing: TouchTokens.Space.l) {
@@ -70,7 +70,7 @@ struct PillButton: View {
                 .foregroundStyle(destructive ? Color.white : .primary)
                 .padding(.horizontal, TouchTokens.Space.margin)
                 .frame(height: Self.height)
-                .background(destructive ? Color.red : TouchTokens.Color.background, in: Capsule())
+                .background(destructive ? Color(red: 0.72, green: 0.09, blue: 0.12) : TouchTokens.Color.background, in: Capsule())
                 .padding(.vertical, (TouchTokens.Size.touchTarget - Self.height) / 2)
         }
         .buttonStyle(PressableStyle())
@@ -104,12 +104,12 @@ struct EmptyState: View {
     var body: some View {
         VStack(spacing: TouchTokens.Space.m) {
             if let symbol {
-                Image(systemName: symbol).font(TouchTokens.Font.largeTitle.font).foregroundStyle(.tertiary)
+                Image(systemName: symbol).font(TouchTokens.Font.largeTitle.font).foregroundStyle(.primary.opacity(0.7))
             } else {
                 ProgressView()
             }
             if let title { Text(title).font(TouchTokens.Font.headline.font) }
-            Text(text).font(TouchTokens.Font.body.font).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(text).font(TouchTokens.Font.body.font).foregroundStyle(.primary.opacity(0.78)).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
@@ -130,7 +130,7 @@ struct TitledSection<Content: View>: View {
         VStack(alignment: .leading, spacing: TouchTokens.Space.s) {
             Text(title)
                 .font(TouchTokens.Font.label.font)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary.opacity(0.78))
                 .padding(.leading, TouchTokens.Space.xs)
             content
         }
@@ -166,7 +166,7 @@ struct SearchBar<Content: View>: View {
 
     var body: some View {
         HStack(spacing: TouchTokens.Space.s) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass").foregroundStyle(.primary.opacity(0.78))
             content
             Spacer(minLength: 0)
         }
@@ -183,7 +183,7 @@ struct ClearButton: View {
     var body: some View {
         if !text.isEmpty {
             Button { text = "" } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.primary.opacity(0.7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("清除")
@@ -201,7 +201,7 @@ struct BarButton: View {
         Button(action: action) {
             Text(title)
                 .font(bold ? TouchTokens.Font.body.font.weight(.semibold) : TouchTokens.Font.body.font)
-                .foregroundStyle(TouchTokens.Color.tint)
+                .foregroundStyle(.primary)
                 .frame(minWidth: TouchTokens.Size.touchTarget, minHeight: TouchTokens.Size.touchTarget, alignment: .trailing)
         }
         .buttonStyle(PressableStyle())

@@ -50,7 +50,7 @@ struct AppCard: View {
     private var header: some View {
         HStack(spacing: TouchTokens.Space.s) {
             Button { intents.open(app.app) } label: {
-                AppRowLabel(icon: icon, title: app.app.name, subtitle: subtitle, subtitleColor: askingQuit ? .red : .secondary)
+                AppRowLabel(icon: icon, title: app.app.name, subtitle: subtitle, subtitleColor: .primary.opacity(0.78))
             }
             .buttonStyle(PressableStyle())
             .disabled(quitting)
@@ -104,7 +104,7 @@ private struct WindowRow: View {
                         .frame(width: TouchTokens.Size.listIcon)
                     Text(askingClose ? "关闭此窗口？" : window.displayTitle)
                         .font(TouchTokens.Font.body.font)
-                        .foregroundStyle(askingClose ? Color.red : .primary)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if !askingClose {
@@ -128,7 +128,7 @@ private struct WindowRow: View {
         if closing {
             HStack(spacing: TouchTokens.Space.s) {
                 ProgressView().controlSize(.small)
-                Text("正在关闭").font(TouchTokens.Font.label.font).foregroundStyle(.secondary)
+                Text("正在关闭").font(TouchTokens.Font.label.font).foregroundStyle(.primary.opacity(0.78))
             }
         } else if askingClose {
             ConfirmButtons(title: "关闭", confirming: $confirming) { intents.close(window) }
@@ -136,7 +136,7 @@ private struct WindowRow: View {
             Button { confirming = .close(window.key) } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(TouchTokens.Font.headline.font.weight(.regular))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.primary.opacity(0.7))
                     .frame(width: TouchTokens.Size.touchTarget, height: TouchTokens.Size.touchTarget)
             }
             .buttonStyle(PressableStyle())
@@ -153,7 +153,7 @@ private struct Tag: View {
     var body: some View {
         Text(text)
             .font(TouchTokens.Font.label.font)
-            .foregroundStyle(color)
+            .foregroundStyle(.primary)
             .padding(.horizontal, TouchTokens.Space.s)
             .padding(.vertical, TouchTokens.Space.xxs)
             .background(color.opacity(0.12), in: Capsule())
@@ -173,7 +173,7 @@ private struct PlacedControls: View {
                     .disabled(placed.zoom <= ZoomBook.range.lowerBound)
                 Text(zoomText)
                     .font(TouchTokens.Font.body.font.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary.opacity(0.78))
                     .frame(minWidth: 72)
                     .contentTransition(.numericText())
                 RoundButton(symbol: "textformat.size.larger", label: "放大字号") { intents.zoom(by: 1) }
@@ -187,7 +187,7 @@ private struct PlacedControls: View {
                     } else {
                         Image(systemName: "arrow.uturn.backward")
                     }
-                    Text("还原")
+                    Text("还原").fixedSize()
                 }
                 .font(TouchTokens.Font.body.font.weight(.medium))
                 .padding(.horizontal, TouchTokens.Space.margin)
@@ -196,8 +196,7 @@ private struct PlacedControls: View {
             }
             .buttonStyle(PressableStyle())
         }
-        .padding(.leading, AppRowLabel.textInset)
-        .padding(.trailing, TouchTokens.Space.m)
+        .padding(.horizontal, TouchTokens.Space.m)
         .padding(.bottom, TouchTokens.Space.m)
     }
 

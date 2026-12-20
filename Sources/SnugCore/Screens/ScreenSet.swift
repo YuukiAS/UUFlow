@@ -141,6 +141,7 @@ public final class ScreenSet {
         for wish in create {
             do {
                 let display = try await displays.create(wish.spec, wish.fit)
+                if wish.behavior.touch { WorkspaceClock.mark("虚拟屏出现") }
                 live[wish.id] = (display, timeline.now)
                 created[wish.id] = display
                 failures[wish.id] = nil

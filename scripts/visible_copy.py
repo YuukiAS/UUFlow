@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 
 SEPARATOR = re.compile(r"[\u00b7\u2022\u2027\u2219\u30fb]|\\u\{?0*(?:b7|2022|2027|2219|30fb)\}?", re.I)
-SHAPE = re.compile(r'\b(?:Circle|Ellipse|fillEllipse|strokeEllipse|addEllipse)\s*\(|ovalIn:|'
+SHAPE = re.compile(r'\b(?:Circle|Ellipse|DrawEllipse|FillEllipse|fillEllipse|strokeEllipse|addEllipse)\s*\(|ovalIn:|'
                    r'"(?:circle(?:\.fill)?|smallcircle\.filled\.circle)"|<circle\b')
 
 
@@ -13,8 +13,9 @@ def findings(text):
 
 def scan(root: Path):
     paths = list(root.glob('README*.md')) + list(root.glob('docs/**/*.md'))
-    paths += [p for directory in ('Sources', 'Assets') for p in (root / directory).rglob('*')
-              if p.suffix in ('.swift', '.strings', '.xcstrings', '.svg', '.json')]
+    paths += [p for directory in ('Sources', 'Assets', 'scripts') for p in (root / directory).rglob('*')
+              if p.suffix in ('.swift', '.strings', '.xcstrings', '.svg', '.json', '.c', '.h', '.ps1', '.zsh', '.plist')]
+    paths.extend(p for p in (root / 'ROADMAP.md', root / 'scripts/uuflow') if p.is_file())
     result = []
     for path in sorted(paths):
         for i, line in enumerate(path.read_text().splitlines(), 1):

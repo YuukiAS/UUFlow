@@ -27,5 +27,19 @@ class VisibleCopyTests(unittest.TestCase):
             self.assertEqual(len(scan(Path(work))), 1)
             self.assertTrue(findings(''.join(['abc', chr(0x2219), 'def'])))
 
+    def test_native_surfaces(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            paths = ('Sources/Tray/ui.c', 'Sources/Tray/ui.h', 'scripts/controller/windows.ps1',
+                     'scripts/keyboard/package-trial.zsh', 'scripts/uuflow', 'ROADMAP.md')
+            for path in paths:
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("label" + chr(0x30fb))
+            self.assertEqual(len(scan(root)), len(paths))
+        for source in ('FillEllipse(1)', 'DrawEllipse(2)', 'Ellipse(dc, x, y, x + 4, y + 4)'):
+            self.assertTrue(findings(source))
+
     def test_product(self):
         self.assertEqual(scan(Path(__file__).resolve().parents[1]), [])

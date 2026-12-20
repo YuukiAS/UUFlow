@@ -3,7 +3,7 @@ import Foundation
 /// 平台层只传入事件边缘，不持久化按键。系统钩子与投递留给显式启用的试验入口。
 public struct ShortcutRouter: Sendable {
     public enum Key: Hashable, Sendable {
-        case leftControl, rightControl, alt, tab, capsLock, other(UInt16)
+        case leftControl, rightControl, alt, rightAlt, tab, capsLock, other(UInt16)
     }
     public enum Reason: CaseIterable, Sendable {
         case lostFocus, ended, untrusted, failure
@@ -65,6 +65,8 @@ public struct ShortcutRouter: Sendable {
     private var sequence: UInt64 = 0
     private var delivered: UInt64 = 0
     private var discarded = Set<Key>()
+    public var draining: Bool { !discarded.isEmpty || !captured.isEmpty }
+    public mutating func cancelTap() { candidate = nil }
 
     /// 新确认或重新聚焦时，已经按住的键只能参与组合，不能补出一次单击。
     public mutating func confirm(_ identity: String, held: Set<Key> = []) {
@@ -116,7 +118,7 @@ public struct ShortcutRouter: Sendable {
         if down {
             candidate = nil
             let alone = held.isEmpty
-            let altOnly = held == [.alt]
+            let altOnly = held == [.alt] || held == [.rightAlt]
             // 按键归属从按下延续到松开。期间从面板切换去向也不能截走另一端的松开。
             guard held.insert(key).inserted, !repeating else {
                 return captured.contains(key) ? .consume : .pass

@@ -1,0 +1,75 @@
+import Testing
+@testable import ControllerCore
+
+@Suite struct ReceiverTests {
+    @Test func stalePanel() {
+        var p = Pilot(platform: .mac)
+        let idle = p.router
+        p.observe("A", at: 10)
+        p.choose(from: idle)
+        #expect(p.router.destination == .local)
+        let local = p.router
+        p.invalidate(.lostFocus)
+        p.observe("A", at: 50)
+        p.choose(from: local)
+        #expect(p.router.destination == .local)
+        let fresh = p.router
+        p.choose(from: fresh)
+        #expect(p.router.destination == .remote)
+        p.choose(from: fresh)
+        #expect(p.router.destination == .remote)
+        p.choose(from: p.router)
+        #expect(p.router.destination == .local)
+    }
+
+    @Test func pointerAndModifiers() {
+        var r = Router()
+        r.confirm("A")
+        _ = r.handle(.leftControl, down: true, at: 0)
+        r.cancelTap()
+        _ = r.handle(.leftControl, down: false, at: 10)
+        _ = r.handle(.alt, down: true, at: 20)
+        _ = r.handle(.rightAlt, down: true, at: 21)
+        _ = r.handle(.alt, down: false, at: 22)
+        _ = r.tap(.leftControl, at: 23)
+        #expect(r.destination == .local)
+    }
+
+    @Test func lastRelease() {
+        var r = Router()
+        r.confirm("A")
+        r.select(.remote)
+        _ = r.handle(.alt, down: true, at: 1)
+        _ = r.handle(.tab, down: true, at: 2)
+        r.reset(.ended)
+        #expect(r.draining)
+        #expect(r.handle(.tab, down: true, at: 400, repeating: true) == .consume)
+        #expect(r.handle(.tab, down: false, at: 410) == .consume)
+        #expect(!r.draining)
+    }
+
+    @Test func permit() {
+        var gate = PilotSession(expected: "neo")
+        #expect(!gate.permits(1))
+        gate.sample(active: true, fresh: true, names: ["neo"], now: 10)
+        #expect(gate.permits(10))
+        #expect(!gate.permits(1100))
+        gate.sample(active: true, fresh: true, names: ["neo", "extra"], now: 1101)
+        gate.sample(active: true, fresh: true, names: ["neo"], now: 1102)
+        #expect(!gate.permits(1102))
+        var interrupted = PilotSession(expected: "neo")
+        interrupted.sample(active: true, fresh: true, names: ["neo"], now: 1)
+        interrupted.sample(active: false, fresh: true, names: [], now: 2)
+        interrupted.sample(active: true, fresh: true, names: ["neo"], now: 3)
+        #expect(!interrupted.permits(3))
+    }
+
+    @Test func inputPair() {
+        var picker = InputPair()
+        #expect(picker.next(current: "abc", abc: "abc", chinese: ["one", "two"]) == nil)
+        #expect(picker.next(current: "other", abc: "abc", chinese: ["one"]) == nil)
+        #expect(picker.next(current: "two", abc: "abc", chinese: ["one", "two"]) == "abc")
+        #expect(picker.next(current: "abc", abc: "abc", chinese: ["one", "two"]) == "two")
+        #expect(picker.next(current: "abc", abc: "abc", chinese: []) == nil)
+    }
+}

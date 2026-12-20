@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// 输入契约只处理合成事件。Windows 上单独编译，避免引入 macOS 的权限和显示框架。
+// 共享快捷键状态机、前台连接检查和隔离契约。系统事件按平台接入。
 let controller: [Target] = [
     .target(name: "ControllerCore"),
     .testTarget(name: "ControllerCoreTests", dependencies: ["ControllerCore"]),
@@ -13,12 +13,14 @@ let package = Package(name: "Controller", targets: controller)
 let package = Package(
     name: "Snug",
     platforms: [.macOS(.v14)],
-    products: [],
+    products: [.executable(name: "UUFlowController", targets: ["UUFlowController"])],
     dependencies: [
         // 权限引导：打开系统设置隐私页 + 拖拽授权悬浮面板（MIT，内置副本见 Vendor/PermissionFlow/VENDORED.md）
         .package(path: "Vendor/PermissionFlow"),
     ],
     targets: controller + [
+        .target(name: "ControllerPanelKit", dependencies: ["ControllerCore"]),
+        .executableTarget(name: "UUFlowController", dependencies: ["ControllerCore", "ControllerPanelKit"]),
         // 纯逻辑：远控适配层的端口与会话判定、屏幕调度（ScreenPlan、ScreenSet、DeskSet、Desk）、手势翻译、持久化、日志、启动参数。
         // 只依赖 Foundation（含 os.Logger）和 CoreGraphics 的几何类型，不碰 AppKit、不调系统接口，全部可以用假的系统能力测试。
         // 不认识任何一家远控：SnugCore、SnugSystem 都不依赖 Remote* 目标
@@ -36,7 +38,7 @@ let package = Package(
         .executableTarget(
             name: "Snug",
             dependencies: [
-                "ControllerCore",
+                "ControllerCore", "ControllerPanelKit",
                 "SnugCore",
                 "SnugSystem",
                 "RemoteUUSystem",

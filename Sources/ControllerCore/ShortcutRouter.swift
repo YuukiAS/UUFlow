@@ -1,6 +1,6 @@
 import Foundation
 
-/// 只处理隔离输入。生产端尚未注册任何系统热键、监听器或通信通道。
+/// 平台层只传入事件边缘，不持久化按键。系统钩子与投递留给显式启用的试验入口。
 public struct ShortcutRouter: Sendable {
     public enum Key: Hashable, Sendable {
         case leftControl, rightControl, alt, tab, capsLock, other(UInt16)

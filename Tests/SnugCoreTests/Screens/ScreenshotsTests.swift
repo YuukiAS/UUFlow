@@ -33,6 +33,29 @@ struct ScreenshotsTests {
         #expect(shooter.clipboard == nil)
     }
 
+    @Test(arguments: [false, true])
+    func queuedTabletWhilePhoneIsCapturing(removeTablet: Bool) async {
+        let tablet = ScreenID("tablet")
+        let old = CapturedImage(png: Data([7]), pixelWidth: 10, pixelHeight: 20)
+        shooter.results = [.success(old), .success(FakeShooter.shot)]
+        // 手机已进入 capture。让平板请求先排队再撤屏，最后才交回手机旧图。
+        shooter.duringNextCapture = { [shots] in
+            let tabletShot = shots.enqueue(finder, on: tablet) { true }
+            shots.dismiss(outside: removeTablet ? [.phone] : [tablet])
+            await tabletShot.value
+        }
+        await shots.enqueue(ghostty, on: .phone) { true }.value
+        if removeTablet {
+            #expect(shooter.captured == [ghostty.key])
+            #expect(shots.overlay == nil && shooter.copies.isEmpty)
+            #expect(changes.list.isEmpty)
+        } else {
+            #expect(shooter.captured == [ghostty.key, finder.key])
+            #expect(shots.screen == tablet && shooter.copies == [FakeShooter.shot])
+            #expect(changes.list == [.preview(FakeShooter.shot)])
+        }
+    }
+
     @Test func dismissBeforeCaptureStarts() async {
         let request = shots.enqueue(ghostty, on: .phone) { true }
         shots.dismiss()
@@ -252,13 +275,19 @@ final class FakeShooter: ScreenshotControl {
     var cropWorks = true
     var holding = false
     private(set) var captured: [WindowKey] = []
-    private(set) var clipboard: CapturedImage?
+    private(set) var copies: [CapturedImage] = []
+    var clipboard: CapturedImage? { copies.last }
     private(set) var crops: [CGRect] = []
     private var held: [CheckedContinuation<Void, Never>] = []
+
+    var duringNextCapture: (@MainActor () async -> Void)?
 
     func capture(_ window: WindowKey) async throws(CaptureFailure) -> CapturedImage {
         captured.append(window)
         let result = results.isEmpty ? .success(Self.shot) : results.removeFirst()
+        let action = duringNextCapture
+        duringNextCapture = nil
+        await action?()
         if holding { await withCheckedContinuation { held.append($0) } }
         return try result.get()
     }
@@ -277,7 +306,7 @@ final class FakeShooter: ScreenshotControl {
 
     func copy(_ image: CapturedImage) -> Bool {
         guard copyWorks else { return false }
-        clipboard = image
+        copies.append(image)
         return true
     }
 }

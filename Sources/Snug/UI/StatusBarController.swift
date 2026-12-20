@@ -133,6 +133,7 @@ struct MenuStatusView: View {
                     Text(KeyboardText.screen + "　" + state.currentScreenName)
                     Text(KeyboardText.keyboard + "　" + state.keyboardPlan)
                     Text(state.keyboardResult).font(.callout)
+                    if let feedback = state.controllerFeedback { Text(feedback).font(.callout) }
                 }
             }
         }

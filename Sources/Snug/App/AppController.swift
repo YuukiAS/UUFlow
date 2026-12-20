@@ -29,6 +29,7 @@ final class AppController: Sendable {
     /// 登记的远控适配器，按登记顺序（两家同时报在场时归第一家）
     private let remotes = Remotes.all.map { $0.adapter.init() }
     private var session = RemoteSession()
+    private var receiver: ControllerReceiver?
     private var keyboard = SessionKeyboard()
     private var requestedLink: Bool?
     private var keyboardOutput: KeyboardOutput
@@ -118,6 +119,7 @@ final class AppController: Sendable {
         watcher.start()
         self.watcher = watcher
         remotes.forEach { $0.start() }
+        if !preview { receiver = ControllerReceiver.enabled(state: state) }
         if state.accessibilityTrusted { desks.recover() }
         let timer = Timer(timeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -133,6 +135,8 @@ final class AppController: Sendable {
 
     /// 停止监控（退出收尾前调用）
     func stopMonitoring() {
+        receiver?.stop()
+        receiver = nil
         tickTimer?.invalidate()
         tickTimer = nil
         if !preview { _ = keyboardOutput.update(SessionKeyboard(), now: Date()) }
@@ -174,6 +178,7 @@ final class AppController: Sendable {
             desks.setWishes([])
         }
         refreshKeyboard(transitions)
+        receiver?.sample(session, changes: transitions)
         applyPlan()
         desks.setRemote(session.inEpisode)
         state.update(\.connection, session.isConnected ? .connected : (session.inEpisode ? .reconnecting : .idle))

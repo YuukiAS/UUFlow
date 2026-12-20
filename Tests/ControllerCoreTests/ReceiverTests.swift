@@ -2,6 +2,25 @@ import Testing
 @testable import ControllerCore
 
 @Suite struct ReceiverTests {
+    @Test func receiveWhileVerifying() throws {
+        let pair = try #require(PilotPair("2143"))
+        var queue = PilotQueue(pair)
+        for (i, time) in [0, 200, 290, 380].enumerated() {
+            for code in pair.keys(13 + i * 2 + i / 2) { _ = queue.receive(code, now: UInt64(time)) }
+            if i == 0 { #expect(queue.next(at: 0)?.slot == 1) }
+        }
+        #expect(queue.next(at: 450)?.slot == 2)
+        #expect(queue.next(at: 900)?.intent == .switchInputSource)
+        #expect(queue.next(at: 1020)?.slot == 4)
+        #expect(queue.next(at: 1200) == nil)
+        var lost = PilotQueue(pair)
+        for code in pair.keys(13) { _ = lost.receive(code, now: 0) }
+        lost.cancel()
+        #expect(lost.next(at: 1) == nil)
+        for code in pair.keys(15) { _ = lost.receive(code, now: 10) }
+        #expect(lost.next(at: 3000) == nil)
+    }
+
     @Test func stalePanel() {
         var p = Pilot(platform: .mac)
         let idle = p.router
@@ -46,6 +65,17 @@ import Testing
         #expect(r.handle(.tab, down: true, at: 400, repeating: true) == .consume)
         #expect(r.handle(.tab, down: false, at: 410) == .consume)
         #expect(!r.draining)
+    }
+
+    @Test func cadence() {
+        var g = PilotSession(expected: "neo")
+        for start: UInt64 in [0, 500, 1000] {
+            g.sample(active: true, fresh: true, names: ["neo"], now: start)
+            for offset: UInt64 in [500, 800, 801, 850, 999, 1000, 1040] {
+                #expect(g.permits(start + offset))
+            }
+            #expect(!g.permits(start + 1051))
+        }
     }
 
     @Test func permit() {

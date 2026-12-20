@@ -14,6 +14,7 @@ final class Monitor {
     private var pid: pid_t?
     private var until: UInt64 = 0
     private var lastSent: UInt64?
+    private var drainUntil: UInt64?
     private var disabled = false
     private var retried = false
     var pilot = Pilot(platform: .mac)
@@ -108,7 +109,8 @@ final class Monitor {
         guard let profile, let tap, !disabled else { return }
         if Pilot.now > until || pilot.exhausted {
             drop(.ended)
-            if pilot.router.draining { return }
+            if drainUntil == nil { drainUntil = Pilot.now + 5000 }
+            if pilot.router.draining, Pilot.now < (drainUntil ?? 0) || CGEventSource.keyState(.hidSystemState, key: 48) { return }
             CFMachPortInvalidate(tap)
             self.tap = nil
             return

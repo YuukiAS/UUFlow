@@ -18,7 +18,8 @@ public struct PilotSession {
     private var valid = false
     public func permits(_ now: UInt64) -> Bool {
         guard !closed, valid, let seen, now >= seen else { return false }
-        return now - seen <= 800
+        // 第一次轮询发起异步读取，第二次采纳，第三次才替换。覆盖两拍和 50 ms 调度余量。
+        return now - seen <= 1050
     }
 }
 

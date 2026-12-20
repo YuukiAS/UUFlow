@@ -18,6 +18,7 @@ final class AppState {
     /// 机型库（启动时读一次）：设置和屏上选型号用
     var devices = DeviceCatalog.empty
     var keyboard = SessionKeyboard()
+    var controllerFeedback: String?
     var keyboardLink = KeyboardLink.unknown
     var policyPending = false
     var policyFailed = false

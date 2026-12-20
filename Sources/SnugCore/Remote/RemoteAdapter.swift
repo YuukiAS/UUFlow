@@ -44,6 +44,7 @@ public struct RemoteObservation: Equatable, Sendable {
     /// 来自当前控制端同一份设备列表快照。复用上一拍时不重新确认键盘。
     public var keyboardPlatform: KeyboardMode?
     public var controllersFresh = true
+    public var controllerReadStart: TimeInterval?
     /// 此刻在推的屏。nil = 不知道，不代表没在推（AppState.watching 把 nil 当作「在看」）
     public var streamedDisplay: DisplayID?
     /// 写进连入、断开日志的信号快照：排查误判时才知道是哪一路信号在变

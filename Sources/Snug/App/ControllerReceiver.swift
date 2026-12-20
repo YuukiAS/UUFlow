@@ -1,0 +1,198 @@
+import AppKit
+import Carbon.HIToolbox
+import ControllerCore
+import SnugCore
+
+/// 被控端的限次试验随主应用退出，不安装独立助手。未显式指定本轮的双方时不建立监听。
+@MainActor
+final class ControllerReceiver {
+    enum Copy {
+        static let trial = "试用"
+        static let switched = "已切换窗口"
+        static let input = "已切换输入源"
+        static let pending = "操作结果待确认"
+    }
+
+    private var gate: PilotSession
+    private var queue: PilotQueue
+    private let state: AppState
+    private var port: CFMachPort?
+    private let deadline = Pilot.now + 300_000
+    private var pressed = Set<Int>()
+    private var pending = false
+    private let allowInput: Bool
+    private var inputPair = InputPair()
+    private var epoch = 0
+
+    private init(pair: PilotPair, expected: String, state: AppState, input: Bool) {
+        queue = PilotQueue(pair)
+        gate = PilotSession(expected: expected)
+        self.state = state
+        allowInput = input
+    }
+
+    static func enabled(state: AppState) -> ControllerReceiver? {
+        let env = ProcessInfo.processInfo.environment
+        guard let name = env["UUFLOW_RECEIVE_FROM"], !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let pair = PilotPair(env["UUFLOW_PILOT"] ?? ""), state.accessibilityTrusted,
+              CGPreflightPostEventAccess() else { return nil }
+        let rx = ControllerReceiver(pair: pair, expected: name, state: state, input: env["UUFLOW_RECEIVE_INPUT"] == "1")
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                           eventsOfInterest: mask, callback: Self.callback,
+                                           userInfo: Unmanaged.passUnretained(rx).toOpaque()) else {
+            Log.warn("receiver unavailable")
+            return nil
+        }
+        rx.port = port
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        return rx
+    }
+
+    func stop() {
+        if let port { CFMachPortInvalidate(port) }
+        port = nil
+        epoch += 1
+        queue.cancel()
+        state.controllerFeedback = nil
+    }
+
+    func sample(_ session: RemoteSession, changes: [SessionTransition]) {
+        guard port != nil else { return }
+        if Pilot.now >= deadline || !state.accessibilityTrusted || changes.contains(.interrupted) || changes.contains(.ended) {
+            stop()
+            return
+        }
+        let observation = session.tracked?.observation
+        let active = session.isConnected && session.owner?.logName == "UU" && observation?.present == true
+        let read = UInt64((observation?.controllerReadStart ?? 0) * 1000)
+        gate.sample(active: active, fresh: observation?.controllersFresh == true, names: session.observedControllers, now: read)
+        if !authorized {
+            epoch += 1
+            queue.cancel()
+            state.controllerFeedback = nil
+        }
+    }
+
+    private var authorized: Bool {
+        port != nil && !state.quitting && state.accessibilityTrusted && Pilot.now < deadline && gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
+            && state.keyboardService == .applied && state.keyboard.mode != .off
+    }
+
+    private static let callback: CGEventTapCallBack = { _, type, event, info in
+        let pass = Unmanaged.passUnretained(event)
+        guard let info else { return pass }
+        let owner = Unmanaged<ControllerReceiver>.fromOpaque(info).takeUnretainedValue()
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            MainActor.assumeIsolated { owner.stop() }
+            return pass
+        }
+        guard let i = [105,107,113,106,64,79,80,90].firstIndex(of: Int(event.getIntegerValueField(.keyboardEventKeycode))) else { return pass }
+        let pid = pid_t(truncatingIfNeeded: event.getIntegerValueField(.eventSourceUnixProcessID))
+        guard pid > 0 else { return pass }
+        var bytes = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+        let length = Int(proc_pidpath(pid, &bytes, UInt32(bytes.count)))
+        guard length > 0, String(decoding: bytes.prefix(length), as: UTF8.self) ==
+                "/Applications/UURemote.app/Contents/Helpers/UURemoteServer" else { return pass }
+        let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        let consumed = MainActor.assumeIsolated { owner.receive(13 + i, down: type == .keyDown, repeated: repeated) }
+        return consumed ? nil : pass
+    }
+
+    private func receive(_ code: Int, down: Bool, repeated: Bool) -> Bool {
+        if !down { return pressed.remove(code) != nil }
+        if pressed.contains(code) { return true }
+        guard authorized, !repeated, queue.count < 4 else { return false }
+        pressed.insert(code)
+        guard let slot = queue.receive(code, now: Pilot.now) else { return true }
+        Log.info("receiver slot=\(slot) received=1")
+        drain()
+        return true
+    }
+
+    private func drain() {
+        guard !pending, authorized, let action = queue.next(at: Pilot.now) else { return }
+        let slot = action.slot
+        let intent = action.intent
+        let generation = epoch
+        pending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { pending = false; drain() }
+            guard authorized, epoch == generation else { return }
+            Log.info("receiver slot=\(slot) action=\(intent) attempt=1")
+            let ok: Bool
+            let summary: String
+            switch intent {
+            case .switchApplication:
+                ok = await switchApplication()
+                summary = Copy.switched
+            case .switchInputSource:
+                let source = allowInput && state.keyboard.mode == .windows ? await switchInput() : nil
+                ok = source != nil
+                summary = Copy.input + "　" + (source ?? "")
+            }
+            guard epoch == generation, authorized else { return }
+            state.controllerFeedback = "\(Copy.trial) \(slot)　" + (ok ? summary : Copy.pending)
+            Log.info("receiver slot=\(slot) action=\(intent) observed=\(ok)")
+        }
+    }
+
+    private func front() -> (pid_t, AXUIElement)? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.05)
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &window) == .success,
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        return (app.processIdentifier, window as! AXUIElement)
+    }
+
+    private func switchApplication() async -> Bool {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.lwouis.alt-tab-macos").count == 1,
+              let before = front(), authorized, CGPreflightPostEventAccess(),
+              CGEventSource.flagsState(.combinedSessionState).intersection([.maskControl, .maskCommand, .maskShift]).isEmpty
+        else { return false }
+        let steps: [(CGKeyCode, Bool, CGEventFlags)] = [(58,true,.maskAlternate), (48,true,.maskAlternate),
+                                                        (48,false,.maskAlternate), (58,false,[])]
+        let events = steps.compactMap { key, down, flags -> CGEvent? in
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
+            e?.flags = flags
+            return e
+        }
+        guard events.count == steps.count else { return false }
+        for e in events { e.post(tap: .cgSessionEventTap) }
+        do { try await Task.sleep(for: .milliseconds(450)) } catch { return false }
+        guard let after = front() else { return false }
+        return before.0 != after.0 || !CFEqual(before.1, after.1)
+    }
+
+    private func property<T>(_ source: TISInputSource, _ key: CFString) -> T? {
+        guard let raw = TISGetInputSourceProperty(source, key) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? T
+    }
+
+    private func switchInput() async -> String? {
+        let abc = "com.apple.keylayout.ABC"
+        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let id: String = property(current, kTISPropertyInputSourceID),
+              let sources = TISCreateInputSourceList(nil, false)?.takeRetainedValue() as? [TISInputSource] else { return nil }
+        var choices: [String:TISInputSource] = [:]
+        for source in sources {
+            guard let key: String = property(source, kTISPropertyInputSourceID),
+                  let selectable: Bool = property(source, kTISPropertyInputSourceIsSelectCapable), selectable,
+                  let enabled: Bool = property(source, kTISPropertyInputSourceIsEnabled), enabled,
+                  let category: String = property(source, kTISPropertyInputSourceCategory),
+                  category == (kTISCategoryKeyboardInputSource as String) else { continue }
+            let languages: [String] = property(source, kTISPropertyInputSourceLanguages) ?? []
+            if key == abc || languages.contains(where: { $0 == "zh" || $0.hasPrefix("zh-") }) { choices[key] = source }
+        }
+        guard let wanted = inputPair.next(current: id, abc: abc, chinese: choices.keys.filter { $0 != abc }),
+              let source = choices[wanted], authorized, TISSelectInputSource(source) == noErr else { return nil }
+        do { try await Task.sleep(for: .milliseconds(120)) } catch { return nil }
+        guard let result = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let actual: String = property(result, kTISPropertyInputSourceID), actual == wanted else { return nil }
+        return property(result, kTISPropertyLocalizedName)
+    }
+}

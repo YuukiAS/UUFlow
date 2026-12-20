@@ -32,6 +32,7 @@ package final class UURemoteAdapter: RemoteAdapter {
             .observation(streamedDisplay: capture.display)
         observation.keyboardPlatform = reading.platform
         observation.controllersFresh = reading.fresh
+        observation.controllerReadStart = reading.started
         return observation
     }
 }

@@ -16,6 +16,7 @@ final class ControllerReader {
         var table = ControllerTable.unreadable
         var platform: KeyboardMode?
         var fresh = true
+        var started: TimeInterval?
         var completed: TimeInterval = 0
     }
 
@@ -65,7 +66,7 @@ final class ControllerReader {
             }
             let table = tooSlow ? .unreadable : windows.map(ControllerTable.init(windows:)) ?? .unreadable
             let snapshot = Snapshot(table: table, platform: tooSlow ? nil : windows.flatMap(ControllerTable.platform(in:)),
-                                    completed: started + took)
+                                    started: started, completed: started + took)
             if !tooSlow, let windows, ControllerTable.shouldRevealLocalPage(windows: windows),
                UUAccessibility.revealLocalControllerPage(pid: pid) {
                 Log.info("UU 本机被控详情收着，已在后台展开控制端表格")

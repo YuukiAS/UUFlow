@@ -232,6 +232,24 @@ enum RenderSamples {
                 s.streamedDisplay = nil
                 s.remoteName = Remotes.all.first?.identity.displayName
             },
+            menuSample("menu-received") { s in
+                s.connection = .connected
+                s.remoteName = Remotes.all.first?.identity.displayName
+                s.controllers = [KeyboardTrial.device]
+                s.keyboardLink = .automatic
+                s.keyboardService = .applied
+                s.keyboard.observe(active: true, names: s.controllers, platform: .windows, bindings: [])
+                s.controllerFeedback = ControllerReceiver.Copy.trial + " 2　" + ControllerReceiver.Copy.input + "　ABC"
+            },
+            menuSample("menu-unconfirmed", dark: true) { s in
+                s.connection = .connected
+                s.remoteName = Remotes.all.first?.identity.displayName
+                s.controllers = [KeyboardTrial.device]
+                s.keyboardLink = .automatic
+                s.keyboardService = .applied
+                s.keyboard.observe(active: true, names: s.controllers, platform: .mac, bindings: [])
+                s.controllerFeedback = ControllerReceiver.Copy.trial + " 1　" + ControllerReceiver.Copy.pending
+            },
             menuSample("menu-status-trouble") { s in s.accessibilityTrusted = false },
         ]
     }

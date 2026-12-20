@@ -34,6 +34,7 @@ public final class ScreenSet {
         didSet { if states != oldValue { onChange?() } }
     }
     public var onChange: (() -> Void)?
+    var onSurface: ((ScreenID, DisplayID, ScreenFit) -> Void)?
     /// 即将加屏、撤屏，或把被拨动的别的屏设回去：会话层据此暂缓断开判定（屏幕一变，远控的信号会抖一下，UU 实测）
     public var onTopologyChange: (() -> Void)?
     /// 放在 Snug 屏上的窗口：加屏、撤屏后放回别的窗口时跳过它们（由 DeskSet 给，ScreenSet 不认 Desk）
@@ -115,7 +116,10 @@ public final class ScreenSet {
             Log.warn("撤掉的屏 \(old.displays.map { "#\($0)" }.joined(separator: "、")) 还没下线就又要加屏，不再等：它们下线时被挪动的窗口、被拨动的屏不会按撤屏前的样子放回")
         }
         if live.isEmpty, !create.isEmpty { homeMain = arrangement.origins().first { $0.value == .zero }?.key }
+        let touch = create.contains { $0.behavior.touch }
+        if touch { WorkspaceClock.mark("开始记录窗口位置") }
         var before = await surroundings(before: change)
+        if touch { WorkspaceClock.mark("窗口位置已记录") }
         onTopologyChange?()
 
         var offline = true
@@ -141,7 +145,10 @@ public final class ScreenSet {
         for wish in create {
             do {
                 let display = try await displays.create(wish.spec, wish.fit)
-                if wish.behavior.touch { WorkspaceClock.mark("虚拟屏出现") }
+                if wish.behavior.touch {
+                    WorkspaceClock.mark("虚拟屏出现")
+                    onSurface?(wish.id, display, wish.fit)
+                }
                 live[wish.id] = (display, timeline.now)
                 created[wish.id] = display
                 failures[wish.id] = nil
@@ -173,6 +180,7 @@ public final class ScreenSet {
             retiring = pending
             Log.info("撤掉的屏还没下线（显示器睡着时要等唤醒），下线后再放回窗口、设回别的屏")
         }
+        if touch && !created.isEmpty && retiring == nil { WorkspaceClock.mark("屏幕布局已恢复") }
         for (id, display) in created { states[id] = .ready(display) }
     }
 

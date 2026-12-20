@@ -102,6 +102,7 @@ final class ScreenWindows {
             _ = state.desks.suspended
             _ = state.streamedDisplay
             _ = state.screensInUse
+            _ = catalog.running
             _ = state.screenshotOverlay
             _ = state.screenshotScreen
             _ = state.config.screenshot
@@ -119,7 +120,7 @@ final class ScreenWindows {
 
     /// 换手同步盖住旧内容。下一次视图刷新完成前，不因拆换导航撤下遮挡。
     func cover() {
-        guard !closed, let id = state.panel(id).display, let screen = Screens.screen(for: id) else { return }
+        guard !closed, let id = state.panel(id).display ?? state.desks.desks[id]?.surface, let screen = Screens.screen(for: id) else { return }
         if mask == nil {
             let shield = TouchPanel(content: NSHostingView(rootView: Text(WorkspaceText.confirming)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(TouchTokens.Color.background)))
@@ -140,7 +141,8 @@ final class ScreenWindows {
             tearDown(because: "工作区身份变化", keepingMask: true)
         }
 
-        guard let display = panel.display else { return tearDown(because: "屏撤掉了") }
+        let desk = state.desks.desks[id]
+        guard let display = panel.display ?? desk?.surface else { return tearDown(because: "屏撤掉了") }
         guard let screen = Screens.screen(for: display) else { return tearDown(because: "系统里还没有 #\(display) 这块屏") }
         if state.desks.clearing || state.desks.suspended {
             cover()
@@ -165,7 +167,7 @@ final class ScreenWindows {
             bar.scale = ScreenFit.scale(screen: screen.frame.size)
             bar.showsCamera = state.config.screenshot
         }
-        let layout = (state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard).navigation(screen: screen.frame.size, folded: panel.folded)
+        let layout = (state.desks.desks[id]?.actualFit ?? state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard).navigation(screen: screen.frame.size, folded: panel.folded)
         let width = layout.width
         if layout.scale != railScale {
             railScale = layout.scale
@@ -177,7 +179,7 @@ final class ScreenWindows {
         }
 
         let showList = panel.listVisible || panel.placed == nil
-        let watching = state.watching(id)
+        let watching = state.watching(id) || (panel.display == nil && state.screensInUse && state.streamedDisplay == display)
         if showList { list.orderFrontRegardless() } else { list.orderOut(nil) }
         // 手机离开了就关掉搜索、型号页，交还键盘：不然在主屏上打的字会进到看不见的输入框
         if !showList || !watching { pages.close() }
@@ -193,8 +195,9 @@ final class ScreenWindows {
         // 列表每轮要把所有 App 的窗口读一遍，还和搬窗口共用一条队：手机没在看这块屏就不为它刷
         if showList, watching {
             WorkspaceClock.mark("首页面板已显示")
-            if list.isVisible && panel.work == nil && !panel.waitingForReplacement {
+            if panel.display != nil && list.isVisible && panel.work == nil && !panel.waitingForReplacement {
                 WorkspaceClock.mark("首页控件已启用")
+                if catalog.running.contains(where: { !$0.windows.isEmpty }) { WorkspaceClock.mark("首个窗口可选") }
             }
             catalog.want(id.rawValue, busy: panel.work != nil)
         } else {
@@ -244,7 +247,7 @@ final class ScreenWindows {
         }
         let size = panel.contentView?.fittingSize ?? .zero
         let bar = homeBarFrame(on: screen)
-        let left = (state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard)
+        let left = (state.desks.desks[id]?.actualFit ?? state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard)
             .navigation(screen: screen.frame.size, folded: state.panel(id).folded).width
         let x = preview ? bar.minX + left + 12 * scale : bar.midX - size.width / 2
         panel.setFrame(NSRect(origin: CGPoint(x: x, y: bar.maxY + 8 * scale), size: size), display: true)
@@ -272,7 +275,7 @@ final class ScreenWindows {
         display = id
         list = TouchPanel(content: FirstMouseHostingView(rootView: TouchHomeView(screen: self.id, state: state, catalog: catalog, pages: pages,
                                                                                  intents: intents).screenPanel(self.id, state: state)
-            .workspaceScale { [state, screen = self.id] in state.screen(screen).map(ScreenPlan.fit(of:)) ?? .standard }))
+            .workspaceScale { [state, screen = self.id] in state.desks.desks[screen]?.actualFit ?? state.screen(screen).map(ScreenPlan.fit(of:)) ?? .standard }))
         rail = TouchPanel(content: FirstMouseHostingView(rootView: WorkspaceNavigation(
             screen: self.id, state: state, intents: intents, side: true)))
         let bar = HomeBarView()

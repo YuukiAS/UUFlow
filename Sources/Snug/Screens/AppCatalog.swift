@@ -39,7 +39,6 @@ final class AppCatalog {
     @ObservationIgnored private var forgotten = 0
     /// 第一次刷新按最近用过重排，之后只增删、不换位置；跨重启循环保留
     @ObservationIgnored private var reorder = true
-    @ObservationIgnored private var attemptedInitial = false
     /// 重启的循环先发布一次窗口位置，不等整轮 AX 扫描
     @ObservationIgnored private var spotsFirst = false
 
@@ -84,7 +83,6 @@ final class AppCatalog {
 
     func retryMissing() {
         guard !loaded, !demand.isEmpty else { return }
-        attemptedInitial = false
         restartRefreshing()
     }
 
@@ -99,6 +97,7 @@ final class AppCatalog {
         }
         guard refreshing == nil else { return }
         refreshing = Task { [weak self] in
+            var round = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if !paused {
@@ -117,12 +116,14 @@ final class AppCatalog {
                             !tasks.contains { $0.pid == known.pid && $0.app.bundleID == known.app.bundleID }
                         }
                         let todo = AppList.missing(tasks, confirmed: running)
-                        let refresh = attemptedInitial ? running : []
-                        attemptedInitial = true
-                        for app in todo + refresh {
+                        // 手动重试只补缺项。持续有慢应用时，独立刷新已确认窗口，避免旧列表冻结。
+                        let updates = round > 0 && round.isMultiple(of: 3) ? running : []
+                        round += 1
+                        for app in todo + updates {
                             guard !Task.isCancelled, before == forgotten, !paused else { break }
                             if let item = await windows.firstWindows(app) {
                                 guard !Task.isCancelled, before == forgotten else { break }
+                                if !item.windows.isEmpty { WorkspaceClock.mark("首个窗口已确认") }
                                 if let i = running.firstIndex(where: { $0.pid == item.pid }) {
                                     if running[i] != item { running[i] = item }
                                 } else { running.append(item) }
@@ -180,7 +181,6 @@ final class AppCatalog {
         reorder = true
         running = []
         spots = [:]
-        attemptedInitial = false
         loaded = false
         if demand.isEmpty { stopRefreshing() }
     }

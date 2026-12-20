@@ -271,7 +271,15 @@ final class FakeWindows: WindowControl {
         return FileManager.default.fileExists(atPath: ledger.path) ? " ✎" : " ∅"
     }
 
-    func exists(_ window: WindowKey) async -> Bool { self.window(window) != nil }
+    let transientMiss = Locked<WindowKey?>(nil)
+    func exists(_ window: WindowKey) async -> Bool {
+        if transientMiss.withLock({ key in
+            guard key == window else { return false }
+            key = nil
+            return true
+        }) { return false }
+        return self.window(window) != nil
+    }
 
     func isShown(_ window: WindowKey) async -> Bool {
         guard let w = self.window(window) else { return false }

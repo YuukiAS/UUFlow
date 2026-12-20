@@ -13,6 +13,8 @@ public struct LeftBehind: Codable, Equatable, Sendable {
     public var record: PlacedRecord
     /// 什么时候留下的（墙钟）：过期就不等了
     public var since: Date
+    /// 半途被最小尺寸限制过的重试只属于已认出的那个窗口。
+    var retryWindow: WindowKey?
 
     public init(record: PlacedRecord, since: Date) {
         self.record = record
@@ -54,6 +56,7 @@ public struct LeftBehindBook: Codable, Equatable, Sendable {
     /// 没铺成过（还没挪上屏就没了）的不记：大小没被改过，也认不出它回来没有
     public mutating func add(_ entry: LeftBehind) {
         guard entry.record.filled != nil else { return }
+        entries.removeAll { $0.retryWindow == entry.record.window && $0.record.bundleID == entry.record.bundleID }
         entries.append(entry)
     }
 
@@ -77,7 +80,14 @@ public struct LeftBehindBook: Codable, Equatable, Sendable {
     /// 同一个 App 留下好几笔时，先认同一个窗口（编号没变：App 只是藏起来又显示），再认标题，都没有就认任意一笔；
     /// 每一层都取最近的：同一个窗口、同一个工作区后来又留下的账，才是它现在实际欠的
     public func match(_ window: WindowInfo, frame: CGRect) -> Int? {
-        let candidates = entries.indices.filter { entries[$0].record.bundleID == window.bundleID && Self.isFilled(entries[$0], size: frame.size) }
+        if let i = entries.lastIndex(where: { $0.retryWindow == window.key && $0.record.bundleID == window.bundleID }) {
+            return entries[i].record.filled?.matches(frame) == true ? i : nil
+        }
+        let candidates = entries.indices.filter { i in
+            let entry = entries[i]
+            return entry.record.bundleID == window.bundleID && Self.isFilled(entry, size: frame.size)
+                && entry.retryWindow == nil
+        }
         let newest = { (picked: [Int]) in picked.max { entries[$0].since < entries[$1].since } }
         return newest(candidates.filter { entries[$0].record.window == window.key })
             ?? newest(candidates.filter { entries[$0].record.title == window.title })

@@ -31,7 +31,24 @@ final class LeftBehindLedger {
     /// 窗口在 Snug 之外没了：账不销，挂着等它带着屏上的大小回来再还。
     /// 字号按 App 存在哪处理：存在整个 App 里的（Zed）马上从它别的窗口缩回；会被 App 记住、回来时又认不出的（VS Code
     /// 按工作区记，重开时大小可能被重设），交回要给用户的提示
-    func add(_ record: PlacedRecord) async -> Desk.Notice? {
+    private var returns: [Date: ScreenID] = [:]
+    private var generation = 0
+    private var attempted = Set<Date>()
+
+    func forgetReturns() {
+        generation += 1
+        returns.removeAll()
+    }
+
+    func cancelReturns(on screen: ScreenID) {
+        generation += 1
+        returns = returns.filter { $0.value != screen }
+    }
+
+    func canResume(_ owed: Owed, on screen: ScreenID) -> Bool { returns[owed.entry.since] == screen }
+
+    func add(_ record: PlacedRecord, on screen: ScreenID? = nil) async -> Desk.Notice? {
+        let started = generation
         var record = record
         var notice: Desk.Notice?
         if record.zoom != 0 {
@@ -39,16 +56,23 @@ final class LeftBehindLedger {
             case .app?:
                 // 进程没了，内存里的字号跟着没了；还在就从它别的窗口缩回，没有别的窗口就留着，等它再出窗口时缩回
                 if await !apps.isRunning(pid: record.window.pid) { record.zoom = 0 }
-                else if await repayAppZoom(record) { record.zoom = 0 }
             case .workspace?:
                 notice = .zoomLeftBehind(app: record.app, steps: record.zoom)
             case .liveWindow?, .restoredWindow?, nil:
                 break
             }
         }
-        book.add(LeftBehind(record: record, since: Date()))
+        let previous = book
+        let entry = LeftBehind(record: record, since: Date())
+        book.add(entry)
         book.prune(now: Date())
-        save()
+        guard save() else { book = previous; return .recordUnwritable }
+        if entry.zoomScope == .app && record.zoom != 0, await repayAppZoom(record) {
+            update(entry) { $0.record.zoom = 0 }
+        }
+        if started == generation { returns[entry.since] = screen }
+        let kept = Set(book.entries.map(\.since))
+        returns = returns.filter { kept.contains($0.key) }
         return notice
     }
 
@@ -62,6 +86,7 @@ final class LeftBehindLedger {
     /// 接着用这笔账放上屏了（Desk 把它写进了自己的还原账）：这边销掉
     func settle(_ owed: Owed) {
         guard let i = book.entries.firstIndex(of: owed.entry) else { return }
+        returns[owed.entry.since] = nil
         book.remove(at: i)
         save()
     }
@@ -72,22 +97,34 @@ final class LeftBehindLedger {
     /// 先问窗口服务器（不经过 App，卡住的 App 也拖不慢队），大小对得上才去读辅助功能
     func nextReturn(skip: Set<WindowKey>) async -> (owed: Owed, window: WindowInfo, frame: CGRect)? {
         book.prune(now: Date())
+        var fallback: (owed: Owed, window: WindowInfo, frame: CGRect)?
         for bundle in Set(book.entries.compactMap(\.record.bundleID)) {
             for pid in await apps.pids(bundleID: bundle) {
                 let sized = await windows.frames(of: pid).filter { !skip.contains($0.key) && book.awaits(bundleID: bundle, size: $0.value.size) }
                 guard !sized.isEmpty else { continue }
                 for window in await windows.shownWindows(of: pid) {
                     guard let frame = sized[window.key], let owed = owed(by: window, frame: frame) else { continue }
-                    return (owed, window, frame)
+                    if attempted.insert(owed.entry.since).inserted { return (owed, window, frame) }
+                    if fallback == nil { fallback = (owed, window, frame) }
                 }
             }
         }
-        return nil
+        attempted.removeAll()
+        if let fallback { attempted.insert(fallback.owed.entry.since) }
+        return fallback
     }
 
     /// 回来的窗口放回原位（to：换算成此刻坐标的原位），字号随窗口回来的一起缩回。还不成（App 没响应）留着，下一拍再试
-    func repay(_ owed: Owed, window: WindowInfo, to original: CGRect) async {
+    func repay(_ owed: Owed, window: WindowInfo, to original: CGRect, observed: CGRect? = nil) async {
         var entry = owed.entry
+        // 先钉住原样回来的窗口。改字号或挪动任一环节失败，都不能误认别的窗口或覆盖随后的手动位移。
+        if entry.retryWindow == nil {
+            entry = update(entry) {
+                $0.retryWindow = window.key
+                if let observed { $0.record.filled = observed }
+            }
+        }
+        returns[entry.since] = nil
         if owed.record.zoom != 0 {
             guard await windows.zoom(window.key, steps: -owed.record.zoom) else {
                 return Log.warn("\(window.label) 带着屏上的样子回来了，但字号缩不回（App 没响应），下一拍再试")
@@ -97,6 +134,11 @@ final class LeftBehindLedger {
         }
         guard let got = await windows.move(window.key, to: original) else {
             return Log.warn("\(window.label) 带着屏上的样子回来了，但挪不动（App 没响应），下一拍再试")
+        }
+        guard got.matches(original) else {
+            // 仍按原始位置还原，下一轮只用实际落点认回同一窗口。
+            if got != entry.record.filled { update(entry) { $0.record.filled = got } }
+            return
         }
         settle(Owed(record: owed.record, entry: entry))
         Log.info("\(window.label) 带着屏上的样子回来了，放回原位 \(got.short)\(owed.record.zoom != 0 ? "，字号缩回 \(owed.record.zoom) 级" : "")")
@@ -135,11 +177,14 @@ final class LeftBehindLedger {
         return book.entries[i]
     }
 
-    private func save() {
+    @discardableResult
+    private func save() -> Bool {
         do {
             try file.save(book)
+            return true
         } catch {
             Log.error("留下的账写不进去（left-behind.json）：\(error)")
+            return false
         }
     }
 }

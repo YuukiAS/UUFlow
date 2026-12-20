@@ -131,6 +131,7 @@ struct TouchHomeView: View {
         }
         .animation(.easeOut(duration: MotionTokens.standard), value: panel.work)
         .background(TouchTokens.Color.background)
+        .disabled(panel.display == nil && state.desks.desks[screen]?.surface != nil)
         .onChange(of: panel.listVisible) { confirming = nil }
         .onChange(of: panel.work) { confirming = nil }
         .confirmationDialog(WorkspaceText.mode, isPresented: $choosingMode) {
@@ -158,6 +159,7 @@ struct TouchHomeView: View {
                 navButton("magnifyingglass", label: WorkspaceText.search) { pages.open(.search) }
                 TabPicker(selection: $tab)
                 if !catalog.loaded && !narrow { loading }
+                if config?.device.kind == .tablet { navButton("keyboard", label: WorkspaceText.mode) { choosingMode = true } }
                 if state.config.mainScreen == screen {
                     navButton(Self.mainSymbol, label: "取消主屏") { confirming = .cancelMain }
                 }

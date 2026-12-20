@@ -1,0 +1,38 @@
+"""从标准输入提取本机计时。每次连接一行，不转存原日志。"""
+import json
+import re
+import sys
+
+STAGES = ("连接", "取得控制端", "开始记录窗口位置", "窗口位置已记录", "虚拟屏出现",
+          "屏幕布局已恢复", "系统枚举到屏幕", "首页面板已显示", "首页控件已启用",
+          "首个窗口已确认", "首个窗口可选", "首次选择窗口", "首个窗口已置前", "目录完成")
+MARK = re.compile(r"\[[0-9.: -]{4,32}\] \[info\] 工作区 ([^ ]+) \+([0-9]{1,12}) ms")
+
+
+def sessions(stream):
+    times = {}
+
+    def result():
+        return {"host_ms": times, "missing": [x for x in STAGES if x not in times]}
+
+    for line in stream:
+        match = MARK.fullmatch(line.rstrip("\r\n"))
+        if not match or match[1] not in STAGES:
+            continue
+        if match[1] == "连接" and match[2] == "0":
+            if times:
+                yield result()
+            times = {}
+        elif not times:
+            continue
+        times.setdefault(match[1], int(match[2]))
+    if times:
+        yield result()
+
+
+if __name__ == "__main__":
+    try:
+        for row in sessions(sys.stdin):
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+    except KeyboardInterrupt:
+        sys.exit(130)

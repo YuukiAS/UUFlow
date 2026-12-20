@@ -13,6 +13,9 @@ import Foundation
 public final class Desk {
     public struct State: Equatable, Sendable {
         public var screen = ScreenSet.State.off
+        /// 首页可以先显示，搬窗、手势和实际点选仍等 display 就绪。
+        public var surface: DisplayID?
+        public var actualFit: ScreenFit?
         /// 这块屏的行为（ScreenPlan 按型号的类别给）：界面按它决定有没有面板、手势翻不翻译
         public var behavior = ScreenBehavior.touchScreen
         /// 屏上的窗口
@@ -257,7 +260,16 @@ public final class Desk {
     func showListNow() { state.listVisible = true; replaced = nil; state.waitingForReplacement = false }
 
     /// 屏幕模块里这块屏的状态变了。新屏从干净的提示开始：没屏时轮到的动作（比如盯着的退出排进队的放对话框）会留下提示
+    func prepareSurface(_ display: DisplayID, fit: ScreenFit) {
+        state.actualFit = fit
+        state.surface = display
+    }
+
     func screenChanged(_ screen: ScreenSet.State) {
+        if screen != .preparing {
+            state.surface = screen.display
+            state.actualFit = screen.display == nil ? nil : screenFit
+        }
         if screen.display != nil, state.display == nil { state.notice = nil }
         state.screen = screen
     }
@@ -392,7 +404,7 @@ public final class Desk {
         for window in snapshot.state.recent {
             guard wanted, !invalidated else { return }
             // 原本最小化的窗口不在可见窗口列表里，按 PID 和窗口号同时核实。
-            guard await windows.exists(window.key) else { continue }
+            guard await stillExists(window.key) else { continue }
             saved[window.key] = snapshot.settings[window.key]
             state.recent.append(window)
         }
@@ -426,6 +438,7 @@ public final class Desk {
             state.recent.append(next.window)
         }
         state.listVisible = false
+        WorkspaceClock.mark("首个窗口已置前")
         return true
     }
 
@@ -598,6 +611,7 @@ public final class Desk {
             return
         }
         state.listVisible = false
+        WorkspaceClock.mark("首个窗口已置前")
     }
 
     /// 屏幕配置变了：屏还是不是该用的那一档、窗口还铺不铺满
@@ -621,6 +635,7 @@ public final class Desk {
 
     /// 换了型号的比例：ok 为 false 时屏还是原来的档位，之后照旧按屏上的比例选档
     func reshaped(_ ok: Bool) async {
+        state.actualFit = screenFit
         guard ok else {
             state.notice = .reshapeFailed
             return
@@ -780,9 +795,14 @@ public final class Desk {
 
     /// 窗口在 Snug 之外没了：账不销，转成留下的账（见 LeftBehindLedger.add）。
     /// 先记下留下的账再销这块屏的账：中途崩溃最多多一笔账，不会丢账
-    private func leaveBehind(_ record: PlacedRecord) async {
+    private func leaveBehind(_ record: PlacedRecord, current: Bool = false) async {
         // 没铺过、没调过字号（电脑屏挪过来的、还没铺上就没了的）：App 存下的就是原来的样子，没有要还的，直接销账
-        if record.filled != nil || record.zoom != 0, let notice = await env.leftBehind.add(record) { state.notice = notice }
+        if record.filled != nil || record.zoom != 0 {
+            if let notice = await env.leftBehind.add(record, on: current && !invalidated ? id : nil) {
+                state.notice = notice
+                if case .recordUnwritable = notice { return }
+            }
+        }
         settleRecord(ledger(for: record.window))
     }
 
@@ -794,31 +814,41 @@ public final class Desk {
     /// 定期核对（DeskSet 排进队里调）：屏上的窗口被关掉了，就回到 App 资源库。只认窗口服务器的结论：App 一时没响应不算关了。
     /// 窗口还在却不在屏上（被最小化、App 被隐藏、关成了隐藏），屏上只剩空桌面：也回到列表，
     /// 但它照旧算放着、还原记录留着，可以返回它、还原或换一个
+    /// 窗口服务一次空读不足以销账。复查期间允许新的用户意图取消本轮操作。
+    private func stillExists(_ key: WindowKey) async -> Bool {
+        if await windows.exists(key) { return true }
+        await Task.yield()
+        return await windows.exists(key)
+    }
+
     func verify() async {
         guard behavior.touch else { return await verifyBrought() }
         // 短断后后台窗口只记身份，第一次点击前还没有放置记录。
         let active = ownedKeys
         for window in state.recent where !active.contains(window.key) {
-            if await !windows.exists(window.key) { handOver(window.key) }
+            if await !stillExists(window.key) { handOver(window.key) }
         }
         for key in parked.keys.sorted(by: Self.order) {
-            if let p = parked[key], await !windows.exists(key) {
+            if let p = parked[key], await !stillExists(key) {
                 handOver(key)
-                await leaveBehind(p.record)
+                await leaveBehind(p.record, current: true)
             }
         }
         guard let p = placement else { return }
-        guard await windows.exists(p.window.key) else {
+        guard await stillExists(p.window.key) else {
+            guard wanted, !invalidated, state.work == nil else { return }
             Log.info("屏上的 \(p.window.label) 在 UUFlow 之外关了，回到 App 资源库")
             state.waitingForReplacement = true
             replaced = (p.window.key.pid, p.known.union(ownedKeys).union(state.recent.map(\.key)), timeline.now + Self.replaceWait)
             handOver(p.window.key)
-            await leaveBehind(p.record)
+            await leaveBehind(p.record, current: true)
             await followReplacement()
             await matchWidth()
             return
         }
         if !state.listVisible, await !windows.isShown(p.window.key) {
+            await Task.yield()
+            guard await !windows.isShown(p.window.key), wanted, !invalidated, state.work == nil else { return }
             Log.info("屏上的 \(p.window.label) 不在屏上了（最小化、隐藏或关成了隐藏），回到 App 资源库")
             state.listVisible = true
             await matchWidth()
@@ -871,6 +901,8 @@ public final class Desk {
             return
         }
         guard screens.display(id) != nil, let next = await windows.shownWindows(of: r.pid).first(where: { !r.known.contains($0.key) }) else { return }
+        guard wanted, !invalidated, let current = replaced, current == r, timeline.now < current.until,
+              placement == nil else { return }
         Log.info("\(next.app) 换了个窗口，接着放上屏：\(next.label)")
         if await placeOnItsOwn(next) { replaced = nil; state.waitingForReplacement = false }
     }
@@ -881,7 +913,7 @@ public final class Desk {
     func placeOnItsOwn(_ window: WindowInfo) async -> Bool {
         guard state.work == nil else { return false }
         await perform(.placing(window)) { await place(window) }
-        return true
+        return placement?.window.key == window.key
     }
 
     /// 空着、等着接回来的窗口：还在远程、屏上空着

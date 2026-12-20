@@ -69,6 +69,12 @@ struct LeftBehindTests {
 
     @Test("同一个窗口、同一个工作区留下好几笔：认最近的一笔（它才是现在实际欠的）")
     func prefersNewestAmongSame() {
+        var prior = LeftBehind(record: record("README.md — snug", zoom: 2), since: Date().addingTimeInterval(-12))
+        prior.retryWindow = prior.record.window
+        var retry = LeftBehindBook(entries: [prior])
+        retry.add(LeftBehind(record: record("README.md — snug", zoom: 3), since: Date()))
+        #expect(retry.entries.count == 1)
+        #expect(retry.entries.first?.record.zoom == 3)
         let now = Date()
         let book = LeftBehindBook(entries: [
             LeftBehind(record: record("README.md — snug", zoom: 2), since: now.addingTimeInterval(-3 * 24 * 3600)),

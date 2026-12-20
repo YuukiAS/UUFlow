@@ -415,6 +415,17 @@ enum RenderSamples {
                     .frame(width: size.width, height: size.height))
             })
         }
+        cases.append(RenderSample(name: "workspace-preparing", dark: false, size: CGSize(width: 667, height: 320)) {
+            let state = sampleState()
+            state.config.screens = allScreens
+            var desk = Desk.State()
+            desk.surface = 101
+            state.desks.desks[landscapeID] = desk
+            let catalog = AppCatalog(sample: running, installed: installed, loaded: false)
+            return AnyView(TouchHomeView(screen: landscapeID, state: state, catalog: catalog, pages: TouchPages(),
+                                         intents: stub).screenPanel(landscapeID, state: state)
+                .frame(width: 667, height: 320))
+        })
         for (w, h) in [(915,412), (844,390), (667,320), (1180,820), (820,1180)] {
             let size = CGSize(width: w, height: h)
             let id = w == 820 ? tabletPortraitID : min(w,h) > 600 ? tabletID : landscapeID

@@ -76,7 +76,7 @@ public final class DeskSet {
         let id: ScreenID
     }
     private var workspace: Workspace?
-    private var suspended: (at: TimeInterval, snapshot: Desk.Snapshot)?
+    private var suspended: (at: TimeInterval?, snapshot: Desk.Snapshot)?
     public var onWorkspaceChange: (() -> Void)?
     private var pendingRecheck: Task<Void, Never>?
     /// 盯着退出、关窗请求的结果
@@ -94,9 +94,14 @@ public final class DeskSet {
         // 弱引用：ScreenSet 的重试排在计时上，可能比 DeskSet 活得久
         env.liveDesks = { [weak self] in self.map { Array($0.desks.values) } ?? [] }
         screens.placedWindows = { [weak self] in Set(self?.desks.values.flatMap(\.ownedKeys) ?? []) }
+        screens.onSurface = { [weak self] id, display, fit in
+            guard let desk = self?.desks[id], desk.wanted, !desk.invalidated else { return }
+            desk.prepareSurface(display, fit: fit)
+        }
         screens.onChange = { [weak self] in
             guard let self else { return }
             for (id, desk) in desks { desk.screenChanged(screens.states[id] ?? .off) }
+            scheduleResume()
         }
     }
 
@@ -290,7 +295,8 @@ public final class DeskSet {
                 suspended = (timeline.now, desk.snapshot)
                 onWorkspaceChange?()
             }
-            if let suspended, timeline.now - suspended.at > SessionEpisode.reconnectWindow { endWorkspace() }
+            if suspended?.at == nil { suspended?.at = timeline.now }
+            if let at = suspended?.at, timeline.now - at > SessionEpisode.reconnectWindow { endWorkspace() }
             setWishes([], preservingDismissals: true)
             return
         }
@@ -300,25 +306,37 @@ public final class DeskSet {
             return
         }
         let identity = Workspace(owner: owner, controller: name, id: wish.id)
-        if workspace != nil && (workspace != identity || suspended.map { timeline.now - $0.at > SessionEpisode.reconnectWindow } == true) {
+        if workspace != nil && (workspace != identity || suspended?.at.map { timeline.now - $0 > SessionEpisode.reconnectWindow } == true) {
             endWorkspace()
         }
-        state.suspended = false
+        // 已按时确认身份。重建屏幕和窗口的耗时不再消耗重连期限。
+        suspended?.at = nil
+        state.suspended = suspended != nil
         workspace = identity
         setWishes(incoming)
-        if let saved = suspended, let desk = desks[wish.id] {
-            suspended = nil
-            let generation = workspaceGeneration
-            lane.run {
-                guard self.workspace == identity, generation == self.workspaceGeneration,
-                      desk.wanted, !desk.invalidated, desk.state.recent.isEmpty else { return }
-                await desk.resume(saved.snapshot)
+        scheduleResume()
+    }
+
+    /// 重连确认时屏可能还未建好。重试成功后再取走快照，恢复完成前保持遮挡。
+    private func scheduleResume() {
+        guard suspended != nil, let identity = workspace, screens.display(identity.id) != nil,
+              desks[identity.id]?.wanted == true else { return }
+        let generation = workspaceGeneration
+        lane.runCoalesced("resume-\(generation)") {
+            guard self.workspace == identity, self.workspaceGeneration == generation,
+                  let saved = self.suspended, let desk = self.desks[identity.id],
+                  desk.wanted, !desk.invalidated, desk.state.display != nil else { return }
+            if desk.state.recent.isEmpty { await desk.resume(saved.snapshot) }
+            if self.workspaceGeneration == generation, self.suspended?.at == nil, desk.wanted {
+                self.suspended = nil
+                self.state.suspended = false
             }
         }
     }
 
     public func clearWorkspace() {
         onWorkspaceChange?()
+        env.leftBehind.forgetReturns()
         workspaceGeneration += 1
         let generation = workspaceGeneration
         let old = desks.values.filter { $0.behavior.touch }
@@ -346,6 +364,7 @@ public final class DeskSet {
 
     public func showList(on id: ScreenID) {
         guard let desk = desks[id] else { return }
+        env.leftBehind.cancelReturns(on: id)
         desk.showListNow()
         lane.run { await desk.matchWidth() }
     }
@@ -649,6 +668,7 @@ public final class DeskSet {
     public func setRemote(_ on: Bool) {
         guard screens.setRemote(on), !on else { return }
         // 远程结束：设为主屏的那块常驻不撤（ScreenPlan），这次远程的事不带到下一次
+        env.leftBehind.forgetReturns()
         lane.run { self.endSession() }
         settleDisplays()
     }
@@ -712,12 +732,13 @@ public final class DeskSet {
         guard let back = await env.leftBehind.nextReturn(skip: skip) else { return }
         let center = CGPoint(x: back.frame.midX, y: back.frame.midY)
         // 屏在不等于还在远程：常驻的主屏远程结束后还在，这时回来的窗口放回原位
-        if screens.isRemote, let id = screens.screen(at: center), let desk = desks[id], desk.awaitsReturn, desk.behavior.touch {
+        if screens.isRemote, !state.clearing, !state.suspended, let id = screens.screen(at: center),
+           env.leftBehind.canResume(back.owed, on: id), let desk = desks[id], desk.awaitsReturn, desk.behavior.touch {
             // 还在远程、回到了一块空着的 Snug 屏上：接着放（Desk.place 认得出这笔账，原位、字号接着用）
             await desk.placeOnItsOwn(back.window)
             return
         }
-        await env.leftBehind.repay(back.owed, window: back.window, to: screens.currentFrame(back.owed.record.original))
+        await env.leftBehind.repay(back.owed, window: back.window, to: screens.currentFrame(back.owed.record.original), observed: back.frame)
     }
 
     /// 退出前：放回窗口、撤掉所有屏，做完才返回

@@ -8,6 +8,153 @@ import Testing
 struct WorkspaceTests {
     let service = WindowInfo(key: WindowKey(pid: 10, id: 17), app: "Ghostty", bundleID: ghostty.bundleID, title: "Service")
 
+    @Test func emptyObservationKeepsApplication() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.transientMiss.withLock { $0 = ghostty.key }
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == ghostty)
+        #expect(!rig.desk.state.listVisible)
+    }
+
+    @Test func resumeOneMiss() async throws {
+        for key in [finder.key, ghostty.key] {
+            let rig = try Rig()
+            func send(_ names: [String]) async {
+                rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+                await rig.set.idle()
+            }
+            await send(["A"])
+            await rig.pull(finder)
+            await rig.pull(ghostty)
+            await send([])
+            rig.windows.transientMiss.withLock { $0 = key }
+            await send(["A"])
+            #expect(rig.desk.state.placed?.window == ghostty)
+            #expect(rig.set.state.desks[.phone]?.recent.count == 2)
+        }
+    }
+
+    @Test func firstPanelPrecedesReady() async throws {
+        let rig = try Rig()
+        var early = false
+        rig.set.onChange = { [weak rig] state in
+            if let desk = state.desks[.phone], desk.surface != nil, desk.display == nil {
+                early = true
+                #expect(rig?.journal.all.contains("restore") == false)
+                #expect(desk.placed == nil)
+            }
+        }
+        await rig.ready()
+        #expect(early)
+        let desk = try #require(rig.set.state.desks[.phone])
+        #expect(desk.surface == desk.display && desk.display != nil)
+    }
+
+    @Test func tabletRotationKeepsWindowAndActualFit() async throws {
+        let rig = try Rig()
+        let device = DeviceScreen(width: 1640, height: 2360, points: 820)
+        let wide = ScreenFit(device: device, kind: .tablet, orientation: .landscape)
+        let tall = ScreenFit(device: device, kind: .tablet, orientation: .portrait)
+        func resize(_ fit: ScreenFit) async {
+            rig.set.setWishes([ScreenWish(id: .phone, spec: phoneSpec, fit: fit, behavior: .touchScreen)])
+            await rig.set.idle()
+        }
+        await resize(wide)
+        await rig.pull(ghostty)
+        rig.displays.reshapeFails = true
+        await resize(tall)
+        #expect(rig.set.state.desks[.phone]?.actualFit == wide)
+        rig.displays.reshapeFails = false
+        await resize(wide)
+        for fit in [tall, wide, tall] {
+            await resize(fit)
+            #expect(rig.set.state.desks[.phone]?.actualFit == fit)
+            #expect(rig.desk.state.placed?.window == ghostty)
+            #expect(!rig.desk.state.listVisible)
+            #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        }
+        await rig.set.shutdown()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+    }
+
+    @Test func reconnectRetriesDisplayAndKeepsOriginalWindow() async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(ghostty)
+        await send([])
+        rig.displays.failuresLeft = 1
+        await send(["A"])
+        #expect(rig.desk.state.placed?.window == ghostty)
+        #expect(!rig.desk.state.listVisible)
+        #expect(!rig.set.state.suspended)
+        rig.journal.clear()
+        await send(["A"])
+        #expect(rig.journal.all.isEmpty)
+    }
+
+    @Test func cancelReplacementWhileEnumerating() async throws {
+        let rig = try Rig()
+        rig.set.setRemote(true)
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        rig.windows.add(service.key, frame: phoneArea, info: service)
+        rig.windows.beforeList.withLock { hook in
+            hook = { [weak rig] in rig?.desk.showList() }
+        }
+        await rig.checkReturns()
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.desk.state.listVisible)
+    }
+
+    @Test func replacementCanRetryMove() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        rig.windows.refuseMoves { key, _ in key == service.key }
+        await rig.checkReturns()
+        #expect(rig.set.state.desks[.phone]?.waitingForReplacement == true)
+        rig.windows.refuseMoves { _, _ in false }
+        await rig.checkReturns()
+        #expect(rig.desk.state.placed?.window == service)
+    }
+
+    @Test func resumeTickDoesNotUncoverUntilPlaced() async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+        }
+        send(["A"])
+        await rig.set.idle()
+        await rig.pull(ghostty)
+        send([])
+        await rig.set.idle()
+        var checked = false
+        rig.windows.beforeList.withLock { hook in
+            hook = { [weak rig] in
+                guard let rig else { return }
+                rig.timeline.advance(16)
+                rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"])
+                #expect(rig.set.state.suspended)
+                checked = true
+            }
+        }
+        send(["A"])
+        await rig.set.idle()
+        #expect(checked)
+        #expect(!rig.set.state.suspended)
+        #expect(rig.desk.state.placed?.window == ghostty)
+    }
+
     @Test func handoffDuringList() async throws {
         let rig = try Rig()
         let app = rig.apps.run(AppInfo(bundleID: "app", name: "Example", path: nil), pid: 10, windows: [ghostty])

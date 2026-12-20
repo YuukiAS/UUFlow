@@ -243,19 +243,24 @@ public final class WindowService: WindowControl {
     }
 
     public func withWindows(_ apps: [RunningApp]) async -> [RunningApp] {
-        await run {
-            let now = ProcessInfo.processInfo.systemUptime
-            let running = Set(apps.map(\.pid))
-            self.remote.withLock { $0 = $0.filter { running.contains($0.key) } }
-            let filled = apps.map { app in
-                var app = app
-                app.windows = AX.allWindows(pid: app.pid) { self.remoteWindows(pid: app.pid, now: now) }
-                    .filter(AX.isStandard)
-                    .compactMap { element in AX.windowID(element).map { Self.info(element, key: WindowKey(pid: app.pid, id: $0), of: app.app) } }
-                return app
+        let running = Set(apps.map(\.pid))
+        remote.withLock { $0 = $0.filter { running.contains($0.key) } }
+        // 一次只占用一个应用的辅助功能队列，用户刚点的窗口不用等整批扫描。
+        var filled: [RunningApp] = []
+        for app in apps {
+            if Task.isCancelled { return [] }
+            let item = await run {
+                var result = app
+                result.windows = AX.allWindows(pid: app.pid) {
+                    self.remoteWindows(pid: app.pid, now: ProcessInfo.processInfo.systemUptime)
+                }.filter(AX.isStandard).compactMap { element in
+                    AX.windowID(element).map { Self.info(element, key: WindowKey(pid: app.pid, id: $0), of: app.app) }
+                }
+                return result
             }
-            return AppList.ordered(filled, frontToBack: Self.frontToBack())
+            filled.append(item)
         }
+        return AppList.ordered(filled, frontToBack: Self.frontToBack())
     }
 
     // MARK: 内部

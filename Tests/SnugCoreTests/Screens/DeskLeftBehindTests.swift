@@ -42,6 +42,102 @@ extension Rig {
 @MainActor
 @Suite("留下的账 DeskSet")
 struct DeskLeftBehindTests {
+    @Test func crashDebtDoesNotBelongToNextConnection() async throws {
+        let rig = try Rig()
+        rig.windows.add(code.key, frame: codeHome, info: code)
+        await rig.ready()
+        await rig.pull(code)
+        rig.windows.vanish(code.key)
+        let next = DeskSet(displays: rig.displays, windows: rig.windows, apps: rig.apps,
+                           arrangement: rig.arrangement, timeline: rig.timeline, paths: rig.paths)
+        next.recover()
+        await next.idle()
+        next.setRemote(true)
+        next.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["B"])
+        await next.idle()
+        var frame = phoneArea
+        frame.origin.x += 4000
+        rig.windows.add(code.key, frame: frame, info: code)
+        next.checkReturns()
+        await next.idle()
+        #expect(next.state.desks[.phone]?.placed == nil)
+        #expect(rig.windows.window(code.key)?.frame == codeHome)
+    }
+
+    @Test(arguments: [true, false]) func blockedReturnDoesNotTakeOver(_ clipped: Bool) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        for w in [zed, zedOther] {
+            rig.windows.add(w.key, frame: codeHome, info: w)
+            await rig.pull(w)
+            await rig.vanishPlaced(w)
+        }
+        await rig.endRemote()
+        for w in [zed, zedOther] { rig.windows.add(w.key, frame: phoneShaped, info: w) }
+        if clipped { rig.windows.setMinSize(zed.key, width: codeHome.width + 90) }
+        else { rig.windows.refuseMoves { key, _ in key == zed.key } }
+        await rig.checkReturns()
+        await rig.checkReturns()
+        #expect(rig.windows.window(zedOther.key)?.frame == codeHome)
+        #expect(rig.leftBehind.first?.retryWindow == zed.key)
+        let manual = try #require(rig.windows.window(zed.key)?.frame.offsetBy(dx: 70, dy: 11))
+        rig.windows.setFrame(zed.key, manual)
+        rig.windows.refuseMoves { _, _ in false }
+        await rig.checkReturns()
+        await rig.checkReturns()
+        #expect(rig.windows.window(zed.key)?.frame == manual)
+    }
+
+    @Test func interruptedZoomDoesNotReclaimMovedWindow() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        await rig.endRemote()
+        rig.windows.add(ghostty.key, frame: phoneShaped, info: ghostty)
+        rig.windows.blockZoom()
+        await rig.checkReturns()
+        let moved = phoneShaped.offsetBy(dx: 75, dy: 0)
+        rig.windows.setFrame(ghostty.key, moved)
+        rig.windows.blockZoom(false)
+        await rig.checkReturns()
+        #expect(rig.windows.window(ghostty.key)?.frame == moved)
+    }
+
+    @Test func oldReturnCannotTakeNewSession() async throws {
+        let rig = try Rig()
+        rig.set.setRemote(true)
+        rig.windows.add(code.key, frame: codeHome, info: code)
+        rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"])
+        await rig.set.idle()
+        await rig.pull(code)
+        await rig.vanishPlaced(code)
+        rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["B"])
+        await rig.set.idle()
+        rig.windows.add(code.key, frame: phoneArea, info: code)
+        await rig.checkReturns()
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.windows.window(code.key)?.frame == codeHome)
+    }
+
+    @Test(arguments: [true, false]) func ignoredMoveRetainsDebt(_ clipped: Bool) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        await rig.endRemote()
+        rig.windows.add(ghostty.key, frame: phoneShaped, info: ghostty)
+        if clipped { rig.windows.setMinSize(ghostty.key, width: ghosttyHome.width + 100) } else { rig.windows.ignoreMoves() }
+        await rig.checkReturns()
+        #expect(rig.leftBehind.count == 1)
+        rig.windows.ignoreMoves(false)
+        rig.windows.setMinSize(ghostty.key)
+        await rig.checkReturns()
+        #expect(rig.leftBehind.isEmpty)
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.journal.all.filter { $0.hasPrefix("zoom") }.count == 1)
+    }
+
     @Test("放着的窗口在 Snug 之外关了：回到列表，主记录销掉、留下一笔账；VS Code 会按工作区记住字号，提示用户")
     func closedOutsideSnug() async throws {
         let rig = try Rig()

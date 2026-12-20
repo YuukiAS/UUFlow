@@ -30,6 +30,7 @@ final class AppController: Sendable {
     private let remotes = Remotes.all.map { $0.adapter.init() }
     private var session = RemoteSession()
     private var keyboard = SessionKeyboard()
+    private var requestedLink: Bool?
     private var keyboardOutput: KeyboardOutput
     private let touch: TouchTap
     private var watcher: DisplayWatcher?
@@ -180,16 +181,46 @@ final class AppController: Sendable {
         state.update(\.remoteName, session.owner?.displayName)
     }
 
+    func setKeyboardLink(_ enabled: Bool) {
+        guard !preview, !state.policyPending, !state.quitting else { return }
+        refreshKeyboard()
+        requestedLink = enabled
+        guard state.keyboardLink == (enabled ? .manual : .automatic), !enabled || !keyboardOutput.writeFailed else {
+            reconcileLink()
+            return
+        }
+        state.policyPending = true
+        state.policyFailed = false
+        Task {
+            let ok = await KeyboardOutput.select(enabled)
+            guard !state.quitting else { return }
+            refreshKeyboard()
+            state.policyPending = false
+            if !ok { Log.warn("键盘助手未返回成功，继续核对实际状态") }
+            reconcileLink()
+        }
+    }
+
     func selectKeyboard(_ mode: KeyboardMode?) {
+        guard !state.quitting else { return }
         keyboard.select(mode)
         refreshKeyboard()
     }
 
     func refreshKeyboard(_ changes: [SessionTransition] = []) {
-        guard !preview else { return }
+        guard !preview, !state.quitting else { return }
         keyboard.update(session, changes: changes, bindings: store.config.controllerBindings)
         state.update(\.keyboard, keyboard)
         state.update(\.keyboardService, keyboardOutput.update(keyboard, now: Date()))
+        state.update(\.keyboardLink, keyboardOutput.link)
+        state.update(\.helperClosed, keyboardOutput.closed && (!keyboard.active || keyboardOutput.link == .manual))
+        reconcileLink()
+    }
+
+    private func reconcileLink() {
+        guard !state.policyPending, let requestedLink else { return }
+        state.policyFailed = !state.keyboardLink.confirmed(requestedLink, service: state.keyboardService, idleClosed: state.helperClosed)
+        if !state.policyFailed { self.requestedLink = nil }
     }
 
     /// 断开后远控不再动指针，而 Snug 的屏要等重连窗口才撤。这十几秒里指针若停在 Snug 的屏上，

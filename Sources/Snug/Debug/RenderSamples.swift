@@ -89,9 +89,24 @@ enum RenderSamples {
             RenderSample(name: "settings-keyboard-large", dark: true) {
                 let s = sampleState()
                 connected(s)
+                s.keyboardLink = .automatic
+                s.policyFailed = true
                 s.keyboardService = .unavailable
                 return AnyView(ScreensPage(state: s, intents: stub, navigation: stub).environment(\.dynamicTypeSize, .accessibility2))
             },
+            page("settings-keyboard-enroll") { $0.keyboardLink = .manual; $0.keyboardService = .disconnected },
+            page("settings-keyboard-disabled", dark: true) { s in
+                s.keyboardLink = .manual
+                s.helperClosed = true
+                s.keyboardService = .disconnected
+            },
+            page("settings-keyboard-idle") { s in
+                s.keyboardLink = .automatic
+                s.helperClosed = true
+                s.keyboardService = .applied
+            },
+            page("settings-keyboard-legacy") { $0.keyboardLink = .legacy },
+            page("settings-keyboard-wait", dark: true) { $0.policyPending = true },
             page("settings-keyboard-held") { s in
                 connected(s)
                 s.controllers = []
@@ -105,6 +120,7 @@ enum RenderSamples {
                 ]
                 s.keyboard.observe(active: true, names: ["青岚笔记本"], platform: .windows, bindings: [])
                 s.keyboard.observe(active: true, names: [], bindings: [])
+                s.keyboardLink = .manual
                 s.keyboardService = .disconnected
             },
             page("settings-keyboard-platform") { s in
@@ -116,9 +132,11 @@ enum RenderSamples {
                 s.keyboard.observe(active: true, names: s.controllers, platform: .windows, bindings: [])
                 s.keyboard.observe(active: true, names: s.controllers, bindings: [])
                 s.keyboardService = .applied
+                s.keyboardLink = .automatic
             },
             page("settings-keyboard-off", dark: true) { s in
                 connected(s)
+                s.keyboardLink = .automatic
                 s.keyboard.select(.off)
                 s.keyboardService = .applied
             },
@@ -129,6 +147,8 @@ enum RenderSamples {
                 s.streamedDisplay = 31
                 s.config.bindController(s.controllers[0], to: computerID)
                 s.keyboard.observe(active: true, names: s.controllers, platform: .mac, bindings: [])
+                s.keyboardLink = .automatic
+                s.policyFailed = true
                 s.keyboardService = .unavailable
             },
             page("settings-keyboard-unknown", dark: true) { s in

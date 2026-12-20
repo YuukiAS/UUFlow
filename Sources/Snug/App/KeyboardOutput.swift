@@ -1,12 +1,14 @@
 import Foundation
 import SnugCore
 
-/// 不启动助手，不改键盘配置。只写自己的状态，读取唯一执行端的回报。
+/// 日常只写自己的状态。切换订阅时由原 CLI 选档，只有常驻助手能执行。
 struct KeyboardOutput {
     private var publisher: KeyboardPublisher
     private let report: URL
     private let helper: URL
-    private var writeFailed = false
+    private(set) var link = KeyboardLink.unknown
+    private(set) var closed = false
+    private(set) var writeFailed = false
 
     init(paths: SnugPaths) {
         publisher = KeyboardPublisher(url: paths.dataDirectory.appendingPathComponent("uu-keyboard-state.json"))
@@ -15,6 +17,11 @@ struct KeyboardOutput {
     }
 
     mutating func update(_ keyboard: SessionKeyboard, now: Date) -> KeyboardService {
+        // 即使自己的请求写不出去，也要保留独立的停用入口。
+        let installed = FileManager.default.fileExists(atPath: helper.path)
+        let data = installed ? try? Data(contentsOf: report) : nil
+        link = data.map { KeyboardLink.read($0, now: now) } ?? .unknown
+        closed = data.map { KeyboardLink.idleClosed($0, now: now) } ?? false
         do {
             try publisher.publish(keyboard, now: now)
             writeFailed = false
@@ -23,12 +30,31 @@ struct KeyboardOutput {
             writeFailed = true
             return .unavailable
         }
-        guard FileManager.default.fileExists(atPath: helper.path) else { return .missing }
-        do {
-            let data = try Data(contentsOf: report)
-            return KeyboardService.read(data, installed: true, mode: keyboard.mode, changedAt: publisher.changedAt, now: now)
-        } catch {
-            return .unavailable
-        }
+        guard installed else { return .missing }
+        return KeyboardService.read(data, installed: true, mode: keyboard.mode, changedAt: publisher.changedAt, now: now)
+    }
+
+    /// 固定程序和参数，不通过 shell。CLI 自己核对同一次选择的执行回报。
+    static func select(_ enabled: Bool) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            let job = Process()
+            job.executableURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/uu-keyboard")
+            job.arguments = [enabled ? "auto" : "off"]
+            job.standardInput = FileHandle.nullDevice
+            job.standardOutput = FileHandle.nullDevice
+            job.standardError = FileHandle.nullDevice
+            do {
+                try job.run()
+                let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+                while job.isRunning {
+                    if ContinuousClock.now >= deadline { job.terminate(); return false }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                return job.terminationReason == .exit && job.terminationStatus == 0
+            } catch {
+                Log.error("键盘助手选择失败")
+                return false
+            }
+        }.value
     }
 }

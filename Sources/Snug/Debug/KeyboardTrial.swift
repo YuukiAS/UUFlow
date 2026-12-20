@@ -1,0 +1,94 @@
+import AppKit
+import SnugCore
+import SwiftUI
+
+/// 试用窗口只创建本次会话视图和临时发布器，绝不构造远控、执行助手或桌面服务。
+@MainActor
+final class KeyboardTrial: NSObject, NSWindowDelegate {
+    static let trialTitle = "UUFlow 键盘试用"
+    static let device = "示例电脑"
+    static let trialNotice = "这里使用示例设备和模拟助手。切换选项不会改变这台 Mac 的键位。"
+    let state = AppState()
+    let intents = RenderStub()
+    private var publisher: KeyboardPublisher
+    private let url: URL
+
+    init(directory: URL) {
+        url = directory.appendingPathComponent("state.json")
+        publisher = KeyboardPublisher(url: url)
+        super.init()
+        state.keyboardLink = .manual
+        state.keyboardService = .disconnected
+        state.connection = .connected
+        state.keyboard.observe(active: true, names: [Self.device], platform: .windows, bindings: [])
+        intents.onLink = { [weak self] value in
+            guard let self else { return }
+            state.keyboardLink = value ? .automatic : .manual
+            state.helperClosed = !value
+            update()
+        }
+        intents.onSelect = { [weak self] mode in
+            self?.state.keyboard.select(mode)
+            self?.update()
+        }
+    }
+
+    private func update() {
+        do {
+            try publisher.publish(state.keyboard, now: Date())
+            state.keyboardService = state.keyboardLink == .automatic ? .applied : .disconnected
+        } catch {
+            state.keyboardService = .unavailable
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) { NSApp.stop(nil) }
+
+    static func run(check: Bool) -> Int32 {
+        let app = NSApplication.shared
+        app.setActivationPolicy(check ? .prohibited : .accessory)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer {
+                do { try FileManager.default.removeItem(at: directory) }
+                catch { Log.error("试用目录未清理") }
+            }
+            let trial = KeyboardTrial(directory: directory)
+            let host = NSHostingView(rootView: Form {
+                Text(trialNotice)
+                SessionSummary(state: trial.state, intents: trial.intents)
+                KeyboardPolicyRow(state: trial.state, intents: trial.intents)
+            }.formStyle(.grouped))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.title = trialTitle
+            window.isReleasedWhenClosed = false
+            window.delegate = trial
+            window.contentView = host
+            if check {
+                trial.intents.setKeyboardLink(true)
+                for mode: KeyboardMode? in [.windows, .mac, .off, nil] {
+                    trial.intents.selectKeyboard(mode)
+                    host.layoutSubtreeIfNeeded()
+                    let record = try JSONSerialization.jsonObject(with: Data(contentsOf: trial.url)) as? [String: Any]
+                    guard trial.state.keyboard.selection == mode, trial.state.keyboardService == .applied,
+                          record?["effective_mode"] as? String == (mode ?? .windows).rawValue else { return 1 }
+                }
+                trial.intents.setKeyboardLink(false)
+                guard trial.state.helperClosed, trial.state.keyboardService == .disconnected else { return 1 }
+                print("trial: isolated window, 4 selections, enable/disable passed")
+            } else {
+                window.center()
+                window.makeKeyAndOrderFront(nil)
+                app.activate()
+                withExtendedLifetime(trial) { app.run() }
+            }
+            return 0
+        } catch {
+            FileHandle.standardError.write(Data("\(error)\n".utf8))
+            return 1
+        }
+    }
+}

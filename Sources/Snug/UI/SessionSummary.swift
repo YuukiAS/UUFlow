@@ -1,6 +1,37 @@
 import SwiftUI
 import SnugCore
 
+struct KeyboardPolicyRow: View {
+    let state: AppState
+    let intents: any AppIntents
+
+    var body: some View {
+        if state.policyPending {
+            Text(KeyboardText.waiting)
+        } else if state.keyboardLink == .legacy {
+            Text(KeyboardText.update)
+        } else if state.keyboardLink == .automatic || state.keyboardLink == .manual {
+            let linked = state.keyboardLink == .automatic
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if state.connection == .idle {
+                        Text(linked && state.helperClosed ? KeyboardText.linked : state.keyboardResult)
+                    }
+                    Text(linked ? KeyboardText.stops : KeyboardText.policy)
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button(linked ? KeyboardText.stop : KeyboardText.enable) { intents.setKeyboardLink(!linked) }
+                    .fixedSize()
+            }
+        }
+        if state.connection == .idle && state.keyboardLink == .unknown && !state.policyPending {
+            Text(state.keyboardResult)
+        }
+        if state.policyFailed { Text(KeyboardText.failed) }
+    }
+}
+
 struct SessionSummary: View {
     let state: AppState
     let intents: any AppIntents

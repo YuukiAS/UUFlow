@@ -2,6 +2,15 @@ import SnugCore
 
 /// 设置与只读菜单共用同一组状态名称。
 enum KeyboardText {
+    static let enable = "启用自动接管"
+    static let policy = "启用后，键盘助手会跟随本次选择。下次连接时按控制端规则接管。"
+    static let stop = "停用自动接管"
+    static let stops = "停用后，键盘增强将保持关闭，直到你重新启用或手动选档。"
+    static let waiting = "正在等待键盘助手确认"
+    static let failed = "切换结果尚未确认，请检查键盘助手。"
+    static let linked = "键盘助手已接入，正在等待连接"
+    static let inactive = "键盘增强已关闭"
+    static let update = "更新键盘助手后可启用自动接管。"
     static let controller = "控制端"
     static let current = "当前控制端"
     static let last = "上次确认"
@@ -57,7 +66,7 @@ extension AppState {
     var keyboardResult: String {
         switch keyboardService {
         case .missing: KeyboardText.missing
-        case .disconnected: KeyboardText.disconnected
+        case .disconnected: helperClosed ? KeyboardText.inactive : KeyboardText.disconnected
         case .unavailable: KeyboardText.unavailable
         case .applied: keyboard.mode == .off ? KeyboardText.off : KeyboardText.applied
         }

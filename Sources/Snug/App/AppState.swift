@@ -18,6 +18,10 @@ final class AppState {
     /// 机型库（启动时读一次）：设置和屏上选型号用
     var devices = DeviceCatalog.empty
     var keyboard = SessionKeyboard()
+    var keyboardLink = KeyboardLink.unknown
+    var policyPending = false
+    var policyFailed = false
+    var helperClosed = false
     var keyboardService = KeyboardService.missing
     var connection = ConnectionPhase.idle
     /// --preview-screens：不等远程就建屏的自测模式
@@ -113,6 +117,7 @@ protocol AppIntents: AnyObject, Sendable {
     func addScreen(orientation: Orientation, device: DeviceChoice, name: String)
     func removeScreen(_ id: ScreenID)
     /// UU 实际读到的控制端名称绑定到一块屏；nil 表示旁路
+    func setKeyboardLink(_ enabled: Bool)
     func selectKeyboard(_ mode: KeyboardMode?)
     func saveRule(_ binding: ControllerBinding) -> Bool
     /// 换型号：屏在就马上换成它的比例

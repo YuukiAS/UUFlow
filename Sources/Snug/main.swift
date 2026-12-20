@@ -4,6 +4,10 @@ import AppKit
 import SnugCore
 import SnugSystem
 
+if Bundle.main.bundleIdentifier == "com.yuukias.uuflow.trial" || CommandLine.arguments.dropFirst().first == "--keyboard-trial" {
+    exit(MainActor.assumeIsolated { KeyboardTrial.run(check: CommandLine.arguments.contains("--self-test")) })
+}
+
 let mode: LaunchMode
 do {
     mode = try LaunchMode.parse(Array(CommandLine.arguments.dropFirst()))

@@ -36,6 +36,7 @@ struct ScreensPage: View {
                     SessionSummary(state: state, intents: intents)
                 }
             }
+            KeyboardPolicyRow(state: state, intents: intents)
             let issues = Issue.all(state, intents)
             if !issues.isEmpty {
                 Section { ForEach(issues) { IssueRow(issue: $0) } }

@@ -4,7 +4,11 @@ UUFlow 是面向 UU远程 的 macOS 显示增强工具。它会根据当前真�
 
 > UUFlow 不是 UU远程 官方软件。目前没有公开的 UUFlow 二进制 Release；请从源码构建和安装。
 
-[English](README.en.md)　[日本語](README.ja.md)　[开发文档](docs/development.md)　[工作原理](docs/how-it-works.md)
+[English](README.en.md)　[开发文档](docs/development.md)　[工作原理](docs/how-it-works.md)
+
+## 电脑控制端试用
+
+Mac 菜单栏和 Windows 托盘都叫 UUFlow。普通启动只提供隔离试用，真实快捷键转发仍需双端实测。[Mac 试用说明](docs/controller.md)介绍两个程序的区别。[Windows 试用说明](docs/thinkpad.md)提供 x64 构建包的核对和启动步骤，试用电脑无需安装开发工具。
 
 ## 当前能力
 

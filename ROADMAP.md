@@ -55,7 +55,9 @@ UUFlow 最终由两部分组成。
 - 电脑控制端的专属屏、临时主屏与显示恢复；
 - 输出当前控制端的本地状态，作为键盘模式的唯一识别来源。
 
-### 电脑控制端：UUFlow Controller
+### 电脑控制端 UUFlow
+
+Controller 只作为内部工程名称。macOS 沿用 Swift 和 AppKit、SwiftUI。Windows 采用 C++20 和 Win32。两端共用动作定义、测试样例和行为验收。
 
 安装在 MacBook / Windows 电脑控制端，只负责本机与远端输入路由：
 

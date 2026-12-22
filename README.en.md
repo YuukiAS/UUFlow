@@ -4,7 +4,11 @@ UUFlow is a macOS display companion for UU Remote. It identifies the active cont
 
 > UUFlow is not official UU Remote software. There is currently no public UUFlow binary release; build and install it from source.
 
-[中文](README.md)　[日本語](README.ja.md)　[Development](docs/development.md)　[How it works](docs/how-it-works.md)
+[中文](README.md)　[Development](docs/development.md)　[How it works](docs/how-it-works.md)
+
+## Try the desktop controller
+
+UUFlow runs in the macOS menu bar and the Windows notification area. Normal launch opens an isolated trial. Shortcut forwarding still needs testing on both devices. See the [Mac guide](docs/controller.md) to distinguish the controller from the receiver. Follow the [Windows guide](docs/thinkpad.md) to verify and run the x64 package without installing developer tools.
 
 ## Current capabilities
 

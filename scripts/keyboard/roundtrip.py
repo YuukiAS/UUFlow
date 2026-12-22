@@ -1,15 +1,20 @@
-import sys,json
+import io,json,sys
 from pathlib import Path
 from unittest.mock import patch
-from contextlib import ExitStack
+from contextlib import ExitStack,redirect_stdout
 root=Path(sys.argv[1])
 src=Path(sys.argv[2]).resolve()
 sys.path.insert(0,str(src))
 import auto
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import observe
+from observe import sample
 assert Path(auto.__file__).resolve()==(src/'auto.py').resolve()
 cases=[line.split() for line in (root/'frames.txt').read_text().splitlines()]
-assert len(cases)==12
+assert len(cases)==16
+assert [row[0] for row in cases][-5:]==['resumed','tablet','phone','back','closed']
 out=root/'wire'
+aliases={'A':'pc','D':'tablet','E':'phone'}
 calls=[]
 state=[False,0]
 def switch(mode):
@@ -31,6 +36,32 @@ def done(_):
     mode='off' if tag=='expired' else cases[i][1]
     assert report['mode']==mode and report['applied'],tag
     assert (report['state_reason']=='held')==(tag=='held'),tag
+    expected={'resumed':'pc','tablet':'tablet','phone':'phone','back':'pc','closed':'ended'}
+    if tag in expected:
+        # 同一请求过期后恢复时只更新心跳，不能按恢复时间虚构一次换手。
+        request=now-21 if tag=='resumed' else now
+        assert sample(auto,aliases,'TEST',now)==(expected[tag],request),tag
+    if tag in ('held','expired','mac'):
+        assert sample(auto,aliases,'TEST',now)[0] not in ('pc','tablet','phone','ended'),tag
+    if tag in ('tablet','phone'):
+        assert len(calls)==8 and calls[-1]=='off',tag
+    if tag=='phone':
+        previous=json.loads((out/'tablet.report.json').read_bytes())
+        assert previous['mode']==report['mode']=='off'
+        assert previous['selection_updated_at'] < report['selection_updated_at']
+        assert not auto.matches(previous,auto.resolve_selection('TEST',now),now)
+        stale=dict(report,selection_updated_at=previous['selection_updated_at'])
+        assert not auto.matches(stale,auto.resolve_selection('TEST',now),now)
+        (out/'stale.report.json').write_text(json.dumps(stale))
+        # 两次独立读到的设备相同，仍须确认助手核对的是这一条请求。
+        with patch('observe.read_state',return_value=json.loads((out/'tablet.json').read_bytes())):
+            assert sample(auto,aliases,'TEST',now)[0]=='changing'
+        for wrong in (previous,stale,dict(report,policy_at=now-999),dict(report,applied=False),
+                      dict(report,source='manual_keeper'),dict(report,checked_at=now+1),
+                      dict(report,mode='windows'),dict(report,boot_id='old'),dict(report,uuflow_schema=True)):
+            auto.write_status(wrong)
+            assert sample(auto,aliases,'TEST',now)[0]!='phone'
+        auto.write_status(report)
     (out/(tag+'.report.json')).write_bytes(data)
     print(tag,report['mode'],report['state_reason'],report['selection_updated_at'])
     i+=1
@@ -58,5 +89,19 @@ with ExitStack() as stack:
     with patch.object(auto.time,'time',lambda:now),patch.object(auto.time,'sleep',done):
         try:auto.keeper()
         except Finished:pass
-assert calls==['windows','mac','windows','off','windows','off','windows'],calls
+assert calls==['windows','mac','windows','off','windows','off','windows','off','windows','off'],calls
 print('switches',calls)
+
+# 合成恢复、同档换手和乱序输入，直接核对观察程序的脱敏输出。
+sequence = [('pc',13),('pc',13),('unconfirmed',None),('pc',13),('tablet',35),('phone',36),
+            ('tablet',35),('pc',37),('ended',38)]
+lines=io.StringIO()
+with patch.object(observe,'sample',side_effect=sequence), \
+     patch.object(observe,'time') as clock, redirect_stdout(lines):
+    clock.monotonic.side_effect=lambda: 1801 if clock.sleep.call_count>=len(sequence) else clock.sleep.call_count
+    observe.watch(auto,aliases,'TEST')
+rows=[json.loads(line) for line in lines.getvalue().splitlines()]
+assert all(set(row)=={'elapsed_ms','observation','request'} for row in rows)
+assert [row['request'] for row in rows]==[1,None,1,2,3,None,4,5]
+assert [row['observation'] for row in rows]==['pc','unconfirmed','pc','tablet','phone','out_of_order','pc','ended']
+print('observer sequence and privacy fields passed')

@@ -52,6 +52,7 @@ func logPair(_ name:String, kind:String, value:Router.Decision, router:inout Rou
             guard answer.id == id else { exit(11) }
             switch req.intent {
             case .switchApplication: guard answer.value == "switched" else { exit(12) }
+            case .previousSpace, .nextSpace, .region: exit(13)
             case .switchInputSource:
                 let reply = answer.value
                 guard reply == (receiver ? "A" : "B") else { exit(12) }

@@ -92,11 +92,11 @@ public struct Pilot: Sendable {
         if router.ready || router.reason != why { router.reset(why) }
     }
 
-    // 内部编号经 PilotPair 转为两个不同的功能键。槽位只前进，不重发。
+    // 内部编号由 PilotPair 编成一帧。槽位只前进，不重发。
     public mutating func consume(_ request: ShortcutRouter.Request, focused: Bool, at now: UInt64) -> Int? {
         check(focused: focused, at: now)
         guard !exhausted, router.acceptOnce(request) else { return nil }
-        let code = 13 + 2 * count + (request.intent == .switchApplication ? 0 : 1)
+        let code = 13 + ShortcutRouter.Intent.allCases.count * count + request.intent.rawValue
         count += 1
         if exhausted { invalidate(.ended) }
         return code
@@ -106,9 +106,10 @@ public struct Pilot: Sendable {
         public private(set) var count = 0
         public init() {}
         public mutating func receive(_ code: Int, trusted: Bool) -> ShortcutRouter.Intent? {
-            guard trusted, (13...20).contains(code), (code - 13) / 2 == count else { return nil }
+            let width = ShortcutRouter.Intent.allCases.count
+            guard trusted, count < 4, code >= 13, (code - 13) / width == count else { return nil }
             count += 1
-            return code % 2 == 1 ? .switchApplication : .switchInputSource
+            return ShortcutRouter.Intent(rawValue: (code - 13) % width)
         }
     }
 }

@@ -1,0 +1,40 @@
+# name initial final decisions followed by timed Win32 virtual key transitions
+ctrl-left L R pp +162 -162
+ctrl-right R L pp +163 -163
+two-ctrl L L pppp +162 +163 -162 -163
+repeat-ctrl L L ppp +162 r162 -162
+long-press L L pp +162 wait -162
+mouse-first L L pp mouse +162 -162
+mouse-during R R pp +162 cancel -162
+ordinary L L pppp +162 +67 -67 -162
+ordinary-remote R R pppp +163 +86 -86 -163
+ordinary-first R R pppp +67 +162 -67 -162
+caps-local L L pp +20 -20
+caps-remote R R c1 +20 -20
+caps-hold R R cc +20 wait -20
+caps-repeat R R ccc +20 r20 -20
+caps-ctrl R R cppc +20 +162 -162 -20
+ctrl-caps R R pccp +162 +20 -20 -162
+caps-drag R R cc mouse +20 -20
+caps-lost R L cc +20 blur -20
+caps-refocus R L cc +20 blur focus -20
+focus-during-tap L L pp +162 blur focus -162
+alt-tab L L pppp +164 +9 -9 -164
+alt-tab-remote R R p0cp +164 +9 -9 -164
+alt-tab-right R R p0ccp +165 +9 r9 -9 -165
+alt-tab-focus R L p0ccp +164 +9 blur r9 -9 -164
+alt-tab-control R R pppppp +162 +164 +9 -9 -164 -162
+previous R R pp2cpp +162 +91 +37 -37 -91 -162
+next R R pp3cpp +92 +163 +39 -39 -163 -92
+capture R R pp4ccpp +91 +160 +83 r83 -83 -160 -91
+capture-local L L pppppp +92 +161 +83 -83 -161 -92
+capture-extra R R pppppppp +92 +161 +164 +83 -83 -164 -161 -92
+space-lost R L pp2cpp +162 +91 +37 blur -37 -91 -162
+capture-lost R L pp4cpp +91 +160 +83 blur focus -83 -160 -91
+caps-twice R R c1c1 +20 -20 +20 -20
+caps-blur-chord R L cpcp +20 blur focus +162 -20 -162
+caps-blur-reverse R L cppc +20 blur focus +162 -162 -20
+ctrl-499 L R pp +162 short -162
+ctrl-500 L L pp +162 boundary -162
+caps-499 R R c1 +20 short -20
+caps-500 R R cc +20 boundary -20

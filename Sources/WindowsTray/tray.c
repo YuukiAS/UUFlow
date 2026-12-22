@@ -18,6 +18,7 @@ static WNDPROC buttonProc;
 static wchar_t focusClass[256];
 static DWORD targetPid, focusPid;
 static HHOOK keyboard, pointer;
+static unsigned injectedModifiers;
 static HWINEVENTHOOK foreground;
 static NOTIFYICONDATAW icon;
 static UINT recreate;
@@ -26,13 +27,14 @@ static HBRUSH background;
 static COLORREF ink, paper;
 static wchar_t title[512], fullPath[1024], label[512];
 static char cli[4096];
-static BOOL active, testing, held[256], dark, isolated;
+static BOOL active, testing, held[256], dark, isolated, closing;
 static int scale, localCaps = -1;
 static const wchar_t *const reasons[] = {
     L"单击 Control 切换，组合键保持原去向", L"隔离试用，只模拟快捷键去向",
     L"尚未指定远控窗口，快捷键留在本机", L"转发异常，已回本机",
     L"试用已结束，已回本机", L"远控窗口已失焦，已回本机",
-    L"无法确认远端，已回本机", L"远端操作待确认", L"仍无法确认远端，保持本机"
+    L"无法确认远端，已回本机", L"远端操作待确认", L"仍无法确认远端，保持本机",
+    L"已回本机，上次远端操作待确认"
 };
 
 static int px(int units) { return MulDiv(units, scale, 96); }
@@ -61,6 +63,7 @@ static BOOL configure(const char *window, const char *executable) {
 }
 
 const char *uf_cli(void) { return cli[0] ? cli : NULL; }
+int32_t uf_injected(void) { return injectedModifiers != 0; }
 int32_t uf_down(int32_t vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 static BOOL match(HWND hwnd, DWORD *pid) {
@@ -95,10 +98,12 @@ int32_t uf_focused(void) {
 }
 
 // 只向已匹配的窗口发送保留功能键。PostMessage 成功也不能当作远端执行。
-int32_t uf_send(int32_t first, int32_t last) {
-    const int keys[] = {first, first, last};
-    if (first < 13 || first > 20 || last < 13 || last > 20 || first == last) return 0;
-    for (int i=0; i<3; i++) {
+int32_t uf_send(const int32_t *keys, int32_t count) {
+    if (!keys || count != 8 || keys[0] != 13) return 0;
+    for (int i=1; i<count; i++) {
+        if (keys[i] < 14 || keys[i] > 20 || keys[i] == keys[i-1]) return 0;
+    }
+    for (int i=0; i<count; i++) {
         if (!uf_focused()) return 0;
         UINT vk = VK_F1 + keys[i] - 1;
         LPARAM data = 1 | ((LPARAM)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16);
@@ -121,11 +126,19 @@ static LRESULT CALLBACK onKey(int n, WPARAM w, LPARAM l) {
     if (n == HC_ACTION) {
         const KBDLLHOOKSTRUCT *e = (const KBDLLHOOKSTRUCT *)l;
         int vk = (int)e->vkCode;
+        const BOOL down = (w == WM_KEYDOWN || w == WM_SYSKEYDOWN);
         if (e->flags & LLKHF_INJECTED) {
+            // 只跟踪合成修饰键，避免把 AltGr 等组合误作实体单击。
+            if (vk >= VK_LSHIFT && vk <= VK_RMENU) {
+                unsigned bit = 1u << (vk - VK_LSHIFT);
+                if (down) injectedModifiers |= bit; else injectedModifiers &= ~bit;
+            } else if (vk == VK_LWIN || vk == VK_RWIN) {
+                unsigned bit = 1u << (6 + vk - VK_LWIN);
+                if (down) injectedModifiers |= bit; else injectedModifiers &= ~bit;
+            }
             dispatch(UF_MOUSE, 0, 0);
         } else if (vk > 0 && vk < 256) {
-            const BOOL down = (w == WM_KEYDOWN || w == WM_SYSKEYDOWN);
-            int mask = (down ? 1 : 0) | (down && held[vk] ? 2 : 0);
+            int mask = (down ? 1 : 0) | (down && held[vk] ? 2 : 0) | (injectedModifiers ? 4 : 0);
             held[vk] = down;
             if (dispatch(UF_KEY, vk, mask)) return 1;
         }
@@ -183,7 +196,7 @@ static BOOL setup(void) {
     background = CreateSolidBrush(paper);
     normal = font(14, FW_NORMAL); bold = font(14, FW_SEMIBOLD); large = font(21, FW_SEMIBOLD);
     if (!background || !normal || !bold || !large) return FALSE;
-    line[0] = control(L"STATIC", L"UUFlow Controller", 46, 13, 165, 26, 0, 0, bold);
+    line[0] = control(L"STATIC", L"UUFlow", 46, 13, 165, 26, 0, 0, bold);
     line[1] = control(L"STATIC", L"按键转发待验", 213, 13, 111, 26, SS_RIGHT, 0, normal);
     line[2] = control(L"STATIC", L"系统快捷键去向", 20, 55, 304, 23, 0, 0, normal);
     line[3] = control(L"STATIC", L"", 20, 78, 304, 33, SS_ENDELLIPSIS | SS_NOPREFIX, 0, large);
@@ -200,7 +213,7 @@ static BOOL setup(void) {
     buttonProc = (WNDPROC)SetWindowLongPtrW(change, GWLP_WNDPROC, (LONG_PTR)guardButton);
     if (!buttonProc) return FALSE;
     if (isolated) sample = control(L"BUTTON", L"开始隔离试用", 16, 388, 145, 32, WS_TABSTOP, SAMPLE, normal);
-    return change && (!isolated || sample) && control(L"BUTTON", L"退出 Controller", 178, 388, 150, 32, WS_TABSTOP, QUIT, normal);
+    return change && (!isolated || sample) && control(L"BUTTON", L"退出 UUFlow", 178, 388, 150, 32, WS_TABSTOP, QUIT, normal);
 }
 
 static void text(HWND child, const wchar_t *value) {
@@ -215,18 +228,18 @@ void uf_display(int32_t ready, int32_t remote, int32_t demo, const char *name, i
     swprintf(headline, 630, L"%ls　%ls", remote ? L"远端" : L"本机", remote ? label : L"Windows");
     text(line[1], demo ? L"隔离试用" : L"按键转发待验");
     text(line[3], headline);
-    text(line[4], reason == 0 && remote ? L"只在远控窗口聚焦时生效" : reasons[reason >= 0 && reason <= 8 ? reason : 3]);
+    text(line[4], reason == 0 && remote ? L"只在远控窗口聚焦时生效" : reasons[reason >= 0 && reason <= 9 ? reason : 3]);
     if (!testing) {
         // 低级钩子在系统更新切换态之前触发，回到 UI 循环再读本机实际状态。
         int caps = GetKeyState(VK_CAPITAL) & 1;
         if (localCaps != caps) { localCaps = caps; text(line[12], caps ? L"开启" : L"关闭"); }
     }
-    BOOL ended = reason == 3 || reason == 4;
+    BOOL ended = reason == 3 || reason == 4 || reason == 9;
     EnableWindow(change, !ended);
     text(change, ended ? L"请退出后重新打开" : !ready ? L"重新确认，保持本机" : remote ? L"Control    回到本机" : L"Control    切到远端 Mac");
     if (sample) text(sample, demo ? L"结束隔离试用" : L"开始隔离试用");
-    const wchar_t *tip = demo ? L"UUFlow Controller    隔离试用" :
-                         remote ? L"UUFlow Controller    远端" : L"UUFlow Controller    本机";
+    const wchar_t *tip = demo ? L"UUFlow    隔离试用" :
+                         remote ? L"UUFlow    远端" : L"UUFlow    本机";
     if (!testing && wcscmp(icon.szTip, tip)) {
         wcscpy_s(icon.szTip, 128, tip);
         Shell_NotifyIconW(NIM_MODIFY, &icon);
@@ -242,6 +255,7 @@ static void refresh(void) {
         if (matched && !target) { target = front; targetPid = pid; }
     }
     if (dispatch(UF_REFRESH, 0, 0) && active) stopHooks();
+    if (closing && !active) PostQuitMessage(0);
 }
 static void show(void) {
     if (IsWindowVisible(panel)) { ShowWindow(panel, SW_HIDE); return; }
@@ -264,11 +278,17 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER: refresh(); return 0;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case TRAY:
-        if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP) show();
+        if (!closing && (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP)) show();
         return 0;
     case WM_COMMAND:
         if (HIWORD(wp) != BN_CLICKED) break;
-        if (LOWORD(wp) == QUIT) PostQuitMessage(0);
+        if (LOWORD(wp) == QUIT) {
+            closing = TRUE;
+            dispatch(UF_QUIT, 0, 0);
+            ShowWindow(panel, SW_HIDE);
+            refresh();
+            return 0;
+        }
         if (LOWORD(wp) == SAMPLE && sample) dispatch(UF_SAMPLE, 0, 0);
         if (LOWORD(wp) == CHANGE) dispatch(UF_CHOICE, 0, 0);
         return 0;
@@ -325,7 +345,7 @@ int32_t uf_run(UFHandler callback, const char *window, const char *executable, c
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     if (!RegisterClassW(&wc)) return 4;
     panel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, wc.lpszClassName,
-                            L"UUFlow Controller", WS_POPUP | WS_CLIPCHILDREN, 0,0,px(344),px(430),
+                            L"UUFlow", WS_POPUP | WS_CLIPCHILDREN, 0,0,px(344),px(430),
                             NULL, NULL, instance, NULL);
     if (!panel || !setup()) return 5;
     wchar_t file[1024];
@@ -339,7 +359,7 @@ int32_t uf_run(UFHandler callback, const char *window, const char *executable, c
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     icon.uCallbackMessage = TRAY;
     icon.hIcon = (HICON)LoadImageW(NULL, file, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
-    wcscpy_s(icon.szTip, 128, L"UUFlow Controller");
+    wcscpy_s(icon.szTip, 128, L"UUFlow");
     if (!icon.hIcon) return 8;
     if (testing) {
         refresh();

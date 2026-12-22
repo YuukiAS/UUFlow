@@ -6,8 +6,9 @@
 #include <string.h>
 static int ready, remote, demo, reason;
 int32_t uf_focused(void) { abort(); }
+int32_t uf_injected(void) { abort(); }
 int32_t uf_down(int32_t vk) { abort(); }
-int32_t uf_send(int32_t a, int32_t b) { abort(); }
+int32_t uf_send(const int32_t *frame, int32_t count) { abort(); }
 const char *uf_cli(void) { abort(); }
 void uf_display(int32_t r, int32_t d, int32_t s, const char *label, int32_t why) {
     ready = r;

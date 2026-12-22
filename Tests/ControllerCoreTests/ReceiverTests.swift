@@ -53,7 +53,7 @@ import Testing
         let pair = try #require(PilotPair("2143"))
         var queue = PilotQueue(pair)
         for (i, time) in [0, 200, 290, 380].enumerated() {
-            for code in pair.keys(13 + i * 2 + i / 2) { _ = queue.receive(code, now: UInt64(time)) }
+            for code in pair.keys(13 + i * 5 + i / 2) { _ = queue.receive(code, now: UInt64(time)) }
             if i == 0 { #expect(queue.next(at: 0)?.slot == 1) }
         }
         #expect(queue.next(at: 450)?.slot == 2)
@@ -64,7 +64,7 @@ import Testing
         for code in pair.keys(13) { _ = lost.receive(code, now: 0) }
         lost.cancel()
         #expect(lost.next(at: 1) == nil)
-        for code in pair.keys(15) { _ = lost.receive(code, now: 10) }
+        for code in pair.keys(18) { _ = lost.receive(code, now: 10) }
         #expect(lost.next(at: 3000) == nil)
     }
 

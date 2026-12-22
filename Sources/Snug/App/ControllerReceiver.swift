@@ -9,6 +9,8 @@ final class ControllerReceiver {
     enum Copy {
         static let trial = "试用"
         static let switched = "已切换窗口"
+        static let space = "已切换桌面"
+        static let captured = "截图已复制到远端剪贴板"
         static let input = "已切换输入源"
         static let pending = "操作结果待确认"
     }
@@ -23,6 +25,7 @@ final class ControllerReceiver {
     private let allowInput: Bool
     private var inputPair = InputPair()
     private var epoch = 0
+    private var screenshot: Process?
 
     private init(pair: PilotPair, expected: String, state: AppState, input: Bool) {
         queue = PilotQueue(pair)
@@ -54,6 +57,7 @@ final class ControllerReceiver {
     func stop() {
         if let port { CFMachPortInvalidate(port) }
         port = nil
+        cancelScreenshot()
         epoch += 1
         queue.cancel()
         state.controllerFeedback = nil
@@ -70,6 +74,7 @@ final class ControllerReceiver {
         let read = UInt64((observation?.controllerReadStart ?? 0) * 1000)
         gate.sample(active: active, fresh: observation?.controllersFresh == true, names: session.observedControllers, now: read)
         if !authorized {
+            cancelScreenshot()
             epoch += 1
             queue.cancel()
             state.controllerFeedback = nil
@@ -125,7 +130,15 @@ final class ControllerReceiver {
             Log.info("receiver slot=\(slot) action=\(intent) attempt=1")
             let ok: Bool
             let summary: String
+            // 组合键的修饰键仍由 UU 传递。等它们自然松开，避免叠加在远端快捷键上。
+            guard await modifiersReleased(generation) else { return }
             switch intent {
+            case .previousSpace, .nextSpace:
+                ok = await switchSpace(previous: intent == .previousSpace, generation: generation)
+                summary = Copy.space
+            case .region:
+                ok = await captureRegion(generation)
+                summary = Copy.captured
             case .switchApplication:
                 ok = await switchApplication()
                 summary = Copy.switched
@@ -138,6 +151,70 @@ final class ControllerReceiver {
             state.controllerFeedback = "\(Copy.trial) \(slot)　" + (ok ? summary : Copy.pending)
             Log.info("receiver slot=\(slot) action=\(intent) observed=\(ok)")
         }
+    }
+
+    private func modifiersReleased(_ generation: Int) async -> Bool {
+        let limit = Pilot.now + 850
+        while epoch == generation && authorized && Pilot.now < limit {
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            if flags.intersection([.maskShift, .maskCommand, .maskAlternate, .maskControl]).isEmpty { return true }
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return false }
+        }
+        return false
+    }
+
+    private func switchSpace(previous: Bool, generation: Int) async -> Bool {
+        guard authorized, CGPreflightPostEventAccess() else { return false }
+        let key: CGKeyCode = previous ? 123 : 124
+        let steps: [(CGKeyCode, Bool, CGEventFlags)] = [
+            (59, true, .maskControl), (key, true, .maskControl),
+            (key, false, .maskControl), (59, false, [])
+        ]
+        let events = steps.compactMap { code, down, flags -> CGEvent? in
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = flags
+            return event
+        }
+        guard events.count == steps.count else { return false }
+        let witness = SpaceWitness()
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(witness, selector: #selector(SpaceWitness.changed),
+                           name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        defer { center.removeObserver(witness) }
+        for event in events { event.post(tap: .cgSessionEventTap) }
+        let limit = Pilot.now + 1400
+        while epoch == generation && authorized && Pilot.now < limit {
+            if witness.observed { return true }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
+        }
+        return false
+    }
+
+    private func cancelScreenshot() {
+        if let screenshot, screenshot.isRunning { screenshot.terminate() }
+    }
+
+    private func captureRegion(_ generation: Int) async -> Bool {
+        guard authorized, CGPreflightScreenCaptureAccess(), screenshot == nil else { return false }
+        let board = NSPasteboard.general
+        let start = board.changeCount
+        let job = Process()
+        job.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        job.arguments = ["-i", "-c", "-s"]
+        job.standardInput = FileHandle.nullDevice
+        job.standardOutput = FileHandle.nullDevice
+        job.standardError = FileHandle.nullDevice
+        do { try job.run() } catch { return false }
+        screenshot = job
+        defer { cancelScreenshot(); screenshot = nil }
+        let limit = Pilot.now + 25_000
+        while job.isRunning {
+            guard epoch == generation, authorized, Pilot.now < limit else { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        // 不读取图片或其他剪贴板内容。取消选区、无权限或类型不符均不报成功。
+        return job.terminationStatus == 0 && board.changeCount != start &&
+            board.availableType(from: [.png, .tiff]) != nil
     }
 
     private func front() -> (pid_t, AXUIElement)? {
@@ -196,4 +273,11 @@ final class ControllerReceiver {
               let actual: String = property(result, kTISPropertyInputSourceID), actual == wanted else { return nil }
         return property(result, kTISPropertyLocalizedName)
     }
+}
+
+
+@MainActor
+private final class SpaceWitness: NSObject {
+    private(set) var observed = false
+    @objc func changed(_ note: Notification) { observed = true }
 }

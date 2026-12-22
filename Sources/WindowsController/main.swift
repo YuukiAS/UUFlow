@@ -27,18 +27,6 @@ final class WindowsController: @unchecked Sendable {
     private var isolated: Bool { profile?.executable?.isEmpty != false || pair == nil }
     private var ended: Bool { pilot.exhausted || Pilot.now >= deadline }
 
-    private func key(_ vk: Int32) -> R.Key {
-        switch vk {
-        case 0xA2: .leftControl
-        case 0xA3: .rightControl
-        case 0xA4: .alt
-        case 0xA5: .rightAlt
-        case 9: .tab
-        case 20: .capsLock
-        default: .other(UInt16(truncatingIfNeeded: vk))
-        }
-    }
-
     private func drop(_ reason: R.Reason) {
         if reason == .failure { failed = true }
         pilot.invalidate(reason)
@@ -55,7 +43,8 @@ final class WindowsController: @unchecked Sendable {
         guard proof.valid, uf_focused() != 0 else { return drop(.untrusted) }
         var held = Set<R.Key>()
         if !pilot.router.ready {
-            for vk: Int32 in 8...254 where !(16...18).contains(vk) && uf_down(vk) != 0 { held.insert(key(vk)) }
+            guard uf_injected() == 0 else { return }
+            for vk: Int32 in 8...254 where !(16...18).contains(vk) && uf_down(vk) != 0 { held.insert(R.windowsKey(UInt16(truncatingIfNeeded: vk))) }
         }
         pilot.observe(profile.label, at: Pilot.now, measured: proof.measured, held: held)
     }
@@ -65,7 +54,9 @@ final class WindowsController: @unchecked Sendable {
         if pilot.router.ready, uf_focused() == 0 { drop(.lostFocus) }
         pilot.check(focused: true, at: Pilot.now)
         let was = pilot.router.destination
-        let decision = pilot.router.handle(key(vk), down: flags & 1 != 0, at: Pilot.now, repeating: flags & 2 != 0)
+        let dragging = flags & 4 != 0 || [1, 2, 4, 5, 6].contains { uf_down(Int32($0)) != 0 }
+        let decision = pilot.router.handle(R.windowsKey(UInt16(truncatingIfNeeded: vk)), down: flags & 1 != 0, at: Pilot.now,
+                                           repeating: flags & 2 != 0, pointerHeld: dragging)
         if was != pilot.router.destination { sent = nil }
         switch decision {
         case .pass: return 0
@@ -75,8 +66,9 @@ final class WindowsController: @unchecked Sendable {
                 drop(.failure)
                 return 1
             }
-            let keys = pair.keys(code)
-            guard uf_send(Int32(keys[0]), Int32(keys[2])) != 0 else { drop(.failure); return 1 }
+            let keys = pair.keys(code).map(Int32.init)
+            let posted = keys.withUnsafeBufferPointer { uf_send($0.baseAddress, Int32($0.count)) }
+            guard posted != 0 else { drop(.failure); return 1 }
             sent = Pilot.now
             print("controller slot=\(pilot.count) suppressed=1 requested=1 confirmed=unknown")
             return 1
@@ -91,7 +83,7 @@ final class WindowsController: @unchecked Sendable {
         else if ended { reason = 4 }
         else if pilot.router.reason == .lostFocus { reason = 5 }
         else if !pilot.router.ready { reason = 6 }
-        else if let sent, Pilot.now - sent < 2000 { reason = 7 }
+        else if sent != nil { reason = 7 }
         else { reason = 0 }
         displayed = pilot.router
         let name = displayed.destination == .remote ? (displayed.target ?? "") : ""
@@ -115,6 +107,7 @@ final class WindowsController: @unchecked Sendable {
             sample.toggle()
             rechecked = false
             if sample { pilot.router.confirm("书桌 Mac") } else { drop(.ended) }
+        case Int32(UF_QUIT): drop(.failure)
         case Int32(UF_MOUSE):
             pilot.router.cancelTap()
             return 0
@@ -122,7 +115,7 @@ final class WindowsController: @unchecked Sendable {
         }
         present()
         guard !isolated, ended || failed else { return 0 }
-        return pilot.canStopListening(at: Pilot.now, held: uf_down(9) != 0 || uf_down(20) != 0) ? 1 : 0
+        return pilot.canStopListening(at: Pilot.now, held: [9, 20, 0x25, 0x27, 0x53].contains { uf_down(Int32($0)) != 0 }) ? 1 : 0
     }
 
     func run() -> Int32 {

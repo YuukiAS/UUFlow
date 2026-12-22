@@ -1,0 +1,5 @@
+UF_ACTION(switchApplication, 0)
+UF_ACTION(switchInputSource, 1)
+UF_ACTION(previousSpace, 2)
+UF_ACTION(nextSpace, 3)
+UF_ACTION(region, 4)

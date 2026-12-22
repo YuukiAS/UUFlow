@@ -3,16 +3,36 @@ import Foundation
 /// 平台层只传入事件边缘，不持久化按键。系统钩子与投递留给显式启用的试验入口。
 public struct ShortcutRouter: Sendable {
     public enum Key: Hashable, Sendable {
-        case leftControl, rightControl, alt, rightAlt, tab, capsLock, other(UInt16)
+        case leftControl, rightControl, alt, rightAlt, shift, rightShift, system, rightSystem
+        case tab, capsLock, left, right, s, other(UInt16)
     }
+    public static func windowsKey(_ vk: UInt16) -> Key {
+        switch vk {
+        case 0xA2: .leftControl
+        case 0xA3: .rightControl
+        case 0xA4: .alt
+        case 0xA5: .rightAlt
+        case 0xA0: .shift
+        case 0xA1: .rightShift
+        case 0x5B: .system
+        case 0x5C: .rightSystem
+        case 0x25: .left
+        case 0x27: .right
+        case 0x53: .s
+        case 9: .tab
+        case 20: .capsLock
+        default: .other(vk)
+        }
+    }
+
     public enum Reason: CaseIterable, Sendable {
         case lostFocus, ended, untrusted, failure
     }
     public enum Destination: Equatable, Sendable {
         case local, remote
     }
-    public enum Intent: Equatable, Sendable {
-        case switchApplication, switchInputSource
+    public enum Intent: Int, CaseIterable, Codable, Sendable {
+        case switchApplication, switchInputSource, previousSpace, nextSpace, region
     }
     public struct Request: Equatable, Sendable {
         fileprivate let origin: UUID
@@ -105,7 +125,7 @@ public struct ShortcutRouter: Sendable {
     }
 
     /// 本机与普通键透传。远端只发一个动作，已截获的 Tab 重复及松开均不再送本机。
-    public mutating func handle(_ key: Key, down: Bool, at tick: UInt64, repeating: Bool = false) -> Decision {
+    public mutating func handle(_ key: Key, down: Bool, at tick: UInt64, repeating: Bool = false, pointerHeld: Bool = false) -> Decision {
         if discarded.contains(key) {
             if !down {
                 discarded.remove(key)
@@ -118,8 +138,8 @@ public struct ShortcutRouter: Sendable {
         guard ready else { return .pass }
         if down {
             candidate = nil
-            let alone = held.isEmpty
-            let altOnly = held == [.alt] || held == [.rightAlt]
+            let alone = discarded.isEmpty && held.isEmpty && !pointerHeld
+            let intent = destination == .remote && discarded.isEmpty && !pointerHeld ? chord(key) : nil
             // 按键归属从按下延续到松开。期间从面板切换去向也不能截走另一端的松开。
             guard held.insert(key).inserted, !repeating else {
                 return captured.contains(key) ? .consume : .pass
@@ -132,14 +152,14 @@ public struct ShortcutRouter: Sendable {
             if alone && (key == .leftControl || key == .rightControl) {
                 candidate = (key, tick)
             }
-            if destination == .remote && altOnly && key == .tab {
+            if let intent {
                 captured.insert(key)
-                return send(.switchApplication)
+                return send(intent)
             }
             return .pass
         }
         let consumed = captured.remove(key) != nil
-        let pending = candidate
+        let pending = pointerHeld ? nil : candidate
         candidate = nil
         if held.remove(key) != nil, held.isEmpty, !repeating, let pending, pending.key == key,
            tick >= pending.start, tick - pending.start < 500 {
@@ -156,6 +176,16 @@ public struct ShortcutRouter: Sendable {
         return consumed ? .consume : .pass
     }
 
+    private func chord(_ key: Key) -> Intent? {
+        if key == .tab, held == [.alt] || held == [.rightAlt] { return .switchApplication }
+        guard held.count == 2 else { return nil }
+        let routing: Set<Key> = platform == .mac ? [.alt, .rightAlt] : [.system, .rightSystem]
+        guard !held.isDisjoint(with: routing) else { return nil }
+        if key == .s, held.contains(.shift) || held.contains(.rightShift) { return .region }
+        guard held.contains(.leftControl) || held.contains(.rightControl) else { return nil }
+        return key == .left ? .previousSpace : key == .right ? .nextSpace : nil
+    }
+
     private mutating func send(_ intent: Intent) -> Decision {
         guard let target, ready, destination == .remote else { return .consume }
         sequence &+= 1
@@ -165,7 +195,7 @@ public struct ShortcutRouter: Sendable {
     /// 发送前再核对确认轮次。同名目标重连后的旧动作无效。
     public mutating func acceptOnce(_ request: Request) -> Bool {
         guard ready, destination == .remote, request.generation == generation, request.target == target,
-              request.origin == origin, request.sequence > delivered, request.sequence <= sequence else { return false }
+              request.origin == origin, request.sequence > delivered, request.sequence == sequence else { return false }
         if awaiting?.request == request { awaiting?.accepted = true }
         delivered = request.sequence
         return true

@@ -16,8 +16,8 @@ import Testing
     @Test func staleTail() throws {
         var rx = try #require(PilotPair("1234"))
         let first = rx.keys(13)
-        let second = rx.keys(15)
-        let third = rx.keys(18)
+        let second = rx.keys(18)
+        let third = rx.keys(24)
         let stream = first + second + [third[0], third[1], first[1], third[2]]
         let actions = stream.compactMap { rx.accept($0, at: 2) }
         #expect(actions == [.switchApplication, .switchApplication])
@@ -28,7 +28,7 @@ import Testing
         let pair = try #require(PilotPair("1234"))
         var receiver = pair
         for slot in 0..<4 {
-            let keys = pair.keys(13 + slot * 2)
+            let keys = pair.keys(13 + slot * 5)
             #expect(receiver.accept(keys[0], at: 10) == nil)
             #expect(receiver.accept(keys[1], at: 1011) == nil)
             #expect(receiver.accept(keys[2], at: 1020) == nil)
@@ -46,7 +46,7 @@ import Testing
                 var rx = pair
                 for slot in 0..<4 {
                     let bit = (mask >> slot) & 1
-                    let keys = pair.keys(13 + 2 * slot + bit)
+                    let keys = pair.keys(13 + 5 * slot + bit)
                     let actions = (keys + keys + keys).compactMap { rx.accept($0, at: 55) }
                     #expect(actions == [bit == 0 ? .switchApplication : .switchInputSource])
                 }
@@ -99,16 +99,16 @@ import Testing
             guard case let .send(action) = p.router.tap(.capsLock, at: UInt64(200 * i)) else {
                 Issue.record("caps"); return
             }
-            let code = 14 + i * 2
+            let code = 14 + i * 5
             #expect(p.consume(action, focused: true, at: 1000) == code)
             #expect(p.consume(action, focused: true, at: 1001) == nil)
             #expect(inbox.receive(code, trusted: false) == nil)
-            #expect(inbox.receive(code + 2, trusted: true) == nil)
+            #expect(inbox.receive(code + 5, trusted: true) == nil)
             #expect(inbox.receive(code, trusted: true) == .switchInputSource)
             #expect(inbox.receive(code, trusted: true) == nil)
         }
         #expect(p.exhausted)
-        #expect(inbox.receive(22, trusted: true) == nil)
+        #expect(inbox.receive(33, trusted: true) == nil)
         #expect(!p.router.ready)
     }
 

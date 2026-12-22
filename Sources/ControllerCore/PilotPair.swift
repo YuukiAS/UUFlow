@@ -1,44 +1,68 @@
-/// 双方预先约定四组保留键的次序。每组只用一次，身份仍由两端各自核实。
+/// 只在 UU 已确认的控制窗口中使用保留功能键。配对只防止串轮，不能代替身份确认。
 public struct PilotPair: Sendable {
-    private let permutation: [Int]
+    private let rank: Int
     private var started: UInt64?
-    private var first: Int?
-    private var doubled = false
+    private var buffer: [Int] = []
     private var inbox = Pilot.Inbox()
     public var count: Int { inbox.count }
+    public static let length = 8
 
     public init?(_ value: String) {
-        guard value.utf8.count == 4, Set(value.utf8) == Set("1234".utf8) else { return nil }
-        permutation = value.utf8.map { Int($0) - 49 }
+        var available = Array("1234".utf8)
+        guard value.utf8.count == available.count else { return nil }
+        var n = 0
+        for key in value.utf8 {
+            guard let i = available.firstIndex(of: key) else { return nil }
+            n = n * available.count + i
+            available.remove(at: i)
+        }
+        rank = n
     }
 
+    /// F13 定界，之后五位携带完整配对、序号和动作，两位校验。
+    /// 相邻键不同，旧版要求的两个相同前导键在新版中不会出现。
     public func keys(_ action: Int) -> [Int] {
-        precondition((13...20).contains(action))
-        let base = 13 + 2 * permutation[(action - 13) / 2]
-        let bit = (action - 13) % 2
-        return [base + bit, base + bit, base + 1 - bit]
+        guard (13..<333).contains(action) else { return [] }
+        var payload = (action - 13) * 24 + rank
+        var keys = [13]
+        var previous = 14
+        func append(_ digit: Int) {
+            let key = 14 + digit
+            previous = key >= previous ? key + 1 : key
+            keys.append(previous)
+        }
+        for _ in 0..<5 {
+            append(payload % 6)
+            payload /= 6
+        }
+        let check = keys.reduce(0) { ($0 * 7 + $1) % 31 }
+        append(check % 6)
+        append(check / 6)
+        return keys
     }
 
     public mutating func cancel() {
-        first = nil
+        buffer.removeAll(keepingCapacity: true)
         started = nil
-        doubled = false
     }
 
     public mutating func accept(_ code: Int, at now: UInt64) -> ShortcutRouter.Intent? {
-        guard count < 4, (13...20).contains(code), (code - 13) / 2 == permutation[count] else {
+        if code == 13 {
             cancel()
-            return nil
-        }
-        guard let first, let started else {
-            first = code
+            buffer.append(code)
             started = now
             return nil
         }
-        guard now >= started, now - started <= 400 else { cancel(); return nil }
-        if !doubled, code == first { doubled = true; return nil }
+        guard (14...20).contains(code), let started, now >= started, now - started <= 400,
+              buffer.last != code else { cancel(); return nil }
+        buffer.append(code)
+        guard buffer.count == Self.length else { return nil }
         defer { cancel() }
-        guard doubled, code != first else { return nil }
-        return inbox.receive(13 + count * 2 + (first - 13) % 2, trusted: true)
+        let width = ShortcutRouter.Intent.allCases.count
+        for intent in ShortcutRouter.Intent.allCases {
+            let action = 13 + count * width + intent.rawValue
+            if buffer == keys(action) { return inbox.receive(action, trusted: true) }
+        }
+        return nil
     }
 }

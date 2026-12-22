@@ -26,11 +26,11 @@ zsh scripts/controller/mac.zsh
 
 ## 在 ThinkPad 上构建
 
-使用 64 位 Windows、Swift 6、Visual Studio C++ 工具、Git 和 Python 3。在 x64 开发者 PowerShell 中打开指定提交的干净工作树。先把交接中的完整提交号放入 `$ExpectedCommit`，再执行 `./scripts/controller/windows.ps1 -ExpectedCommit $ExpectedCommit`。
+先按 [ThinkPad 同步与验证](thinkpad.md) 从任务分支拉取本次提交。使用 x64 Windows、Swift 6、Visual Studio C++ 工具、Git 和 Python 3。在 x64 开发者 PowerShell 中打开指定提交的干净工作树。先把交接中的完整提交号放入 `$ExpectedCommit`，再执行 `./scripts/controller/windows.ps1 -ExpectedCommit $ExpectedCommit`。
 
-脚本执行共享逻辑测试和双进程回归，构建 `UUFlowTray.exe`，收集所需运行库及图标，压缩后另行解包，用 `--self-test` 走隐藏窗口和原生消息。结果在新建的 `build/thinkpad-*` 目录。核对诊断文件、归档身份和退出码。未经同意，不启用系统钩子或真实会话。Windows 缺少工具时保留错误，不要改系统执行策略。
+脚本执行共享逻辑测试和双进程回归，构建内部目标 `UUFlowTray`，打包为 `UUFlow.exe`，收集所需运行库及图标，压缩后另行解包，用 `--self-test` 走隐藏窗口和原生消息。结果在新建的 `build/thinkpad-*` 目录。核对诊断文件、归档身份和退出码。未经同意，不启用系统钩子或真实会话。Windows 缺少工具时保留错误，不要改系统执行策略。
 
-经批准后从解包目录打开 `UUFlowTray.exe`，点击托盘图标。先试隔离入口和退出。Mac 上的样图、接口测试和交叉编译都不能代替 Windows 运行结果。
+经批准后从解包目录打开 `UUFlow.exe`，点击托盘图标。先试隔离入口和退出。Mac 上的样图、接口测试和交叉编译都不能代替 Windows 运行结果。
 
 ## 真实按键试验的前提
 

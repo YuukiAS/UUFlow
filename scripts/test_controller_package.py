@@ -6,6 +6,32 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class WindowsPackageTests(unittest.TestCase):
+    def test_windows_evidence(self):
+        from controller.windows_check import require_tests, require_target
+        require_target('x86_64-unknown-windows-msvc')
+        for wrong in ('aarch64-unknown-windows-msvc', 'x86_64-apple-macosx', ''):
+            with self.assertRaises(ValueError):
+                require_target(wrong)
+        summary = 'Test run with 35 tests in 4 suites passed after 0.12 seconds.'
+        require_tests(summary, 35)
+        for invalid in ('', summary.replace('35', '0'), summary.replace('35', '34'),
+                        summary.replace('passed', 'failed'), summary + '\n' + summary):
+            with self.assertRaises(ValueError):
+                require_tests(invalid, 35)
+
+    def test_warning_cannot_pollute_json(self):
+        from controller.windows_check import run
+        import contextlib
+        import io
+        import json
+        import sys
+        log = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            output = run(log, [sys.executable, '-c', 'import sys; print("warning",file=sys.stderr); print("{}")'],
+                         json_only=True)
+        self.assertEqual(json.loads(output), {})
+        self.assertIn("warning", log.getvalue())
+
     def test_icon_is_complete(self):
         data = (ROOT / 'Assets/AppIcon/Controller.ico').read_bytes()
         self.assertEqual(struct.unpack_from('<HHH', data), (0, 1, 5))
@@ -21,7 +47,7 @@ class WindowsPackageTests(unittest.TestCase):
         script = (ROOT / 'scripts/controller/windows.ps1').read_text(encoding='utf-8')
         self.assertLess(script.index('Compress-Archive'), script.index('Expand-Archive'))
         self.assertLess(script.index('Expand-Archive'), script.index('--self-test'))
-        tray = (ROOT / 'Sources/WindowsTray/tray.c').read_text()
+        tray = (ROOT / 'Sources/WindowsTray/tray.c').read_text(encoding='utf-8')
         self.assertLess(tray.index('LoadImageW'), tray.index('BOOL ok = exercise'))
 
     def test_handoff_is_trial_only(self):

@@ -11,26 +11,28 @@ function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
 $commit = (Invoke-Checked 'git' @('rev-parse','HEAD')).Trim()
 if ($commit -ne $ExpectedCommit) { throw 'Different candidate' }
 if (Invoke-Checked 'git' @('status','--porcelain','--untracked-files=normal')) { throw 'Use a clean isolated checkout' }
-$swift = (Get-Command swift.exe -CommandType Application).Source
-$dump = (Get-Command dumpbin.exe -CommandType Application).Source
 $root = Join-Path $PWD ('build\thinkpad-' + [guid]::NewGuid().ToString('N'))
-$app = Join-Path $root 'UUFlowController'
+$app = Join-Path $root 'UUFlow'
 $null = New-Item -ItemType Directory -Path $app -Force
 $log = Join-Path $root 'diagnostics.txt'
-"candidate=$commit" | Set-Content $log
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+function Write-Result([string]$Line) {
+    [System.IO.File]::AppendAllText($log, $Line + [Environment]::NewLine, $utf8)
+}
+Write-Result "candidate=$commit"
+Write-Output $log
 try {
-    Invoke-Checked $swift @('--version') | Tee-Object -FilePath $log -Append
-    Invoke-Checked $swift @('test','--filter','ControllerCoreTests') | Tee-Object -FilePath $log -Append
+    $swift = (Get-Command swift.exe -CommandType Application).Source
+    $dump = (Get-Command dumpbin.exe -CommandType Application).Source
     $venv = Join-Path $root 'venv'
     if (Get-Command py.exe -ErrorAction SilentlyContinue) {
         Invoke-Checked 'py.exe' @('-3','-m','venv','--without-pip',$venv)
     } else {
         Invoke-Checked 'python.exe' @('-m','venv','--without-pip',$venv)
     }
-    Invoke-Checked "$venv\Scripts\python.exe" @('-IB','scripts/controller/check.py') | Tee-Object -FilePath $log -Append
-    Invoke-Checked $swift @('build','-c','release','--product','UUFlowTray') | Tee-Object -FilePath $log -Append
+    Invoke-Checked "$venv\Scripts\python.exe" @('-IB','scripts/controller/windows_check.py',$log,$swift,'ControllerCoreTests','scripts/controller/check.py')
     $bin = (Invoke-Checked $swift @('build','-c','release','--show-bin-path') | Select-Object -Last 1).Trim()
-    $exe = Join-Path $app 'UUFlowTray.exe'
+    $exe = Join-Path $app 'UUFlow.exe'
     Copy-Item -LiteralPath (Join-Path $bin 'UUFlowTray.exe') -Destination $exe
     Copy-Item -LiteralPath 'Assets\AppIcon\Controller.ico' -Destination $app
     $roots = @($bin, (Split-Path $swift)) + @($env:Path -split ';' | Where-Object { $_ -and $_ -match '\\Swift\\' })
@@ -51,12 +53,12 @@ try {
             $queue.Enqueue((Join-Path $app $dll))
         }
     }
-    $zip = Join-Path $root 'UUFlowController-win-x64.zip'
+    $zip = Join-Path $root 'UUFlow-win-x64.zip'
     Compress-Archive -LiteralPath $app -DestinationPath $zip
     $trial = Join-Path $root 'unpacked'
     Expand-Archive -LiteralPath $zip -DestinationPath $trial
-    $app = Join-Path $trial 'UUFlowController'
-    $exe = Join-Path $app 'UUFlowTray.exe'
+    $app = Join-Path $trial 'UUFlow'
+    $exe = Join-Path $app 'UUFlow.exe'
     # Run only the isolated Win32 control test with toolchain DLL paths removed.
     $saved = $env:Path
     Push-Location $app
@@ -72,11 +74,11 @@ try {
         $env:Path = $saved
         Pop-Location
     }
-    "self-test=PASS" | Add-Content $log
-    (Get-FileHash -Algorithm SHA256 $zip).Hash | Add-Content $log
+    Write-Result "self-test=PASS"
+    Write-Result ((Get-FileHash -Algorithm SHA256 $zip).Hash)
     Write-Output $zip
     Write-Output $log
 } catch {
-    "build=FAIL" | Add-Content $log
+    Write-Result ("build=FAIL " + $_.Exception.Message)
     throw
 }

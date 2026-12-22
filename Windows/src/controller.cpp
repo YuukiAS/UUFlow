@@ -1,0 +1,111 @@
+#include "controller.hpp"
+#include <utility>
+#include <cstdio>
+
+namespace uu {
+Controller::Controller(Probe& status, std::string code, std::string name)
+    : probe(status), pair(std::move(code)), label(std::move(name)),
+      isolated(label.empty() || !encode(pair, 0, Action::region)), deadline(probe.now() + 300000) {}
+
+void Controller::drop(int code) {
+    if (stopped) return;
+    if (router.ready()) router.reset();
+    measured.reset();
+    probe.cancel();
+    reason = code;
+    stopped = code == 3 || code == 4 || code == 9;
+    sent = false;
+}
+
+void Controller::guardFocus() {
+    if (probe.now() >= deadline) drop(4);
+    else if (!uf_focused()) drop(5);
+    else if (router.ready() && (!measured || !fresh(*measured, probe.now()))) drop(6);
+}
+
+void Controller::refresh() {
+    if (isolated || stopped) return;
+    guardFocus();
+    if (stopped || !uf_focused()) return;
+    const auto proof = probe.poll();
+    if (!proof) return;
+    const auto tick = probe.now();
+    if (!proof->valid || tick < proof->measured || tick - proof->measured > 900 || !uf_focused())
+        return drop(6);
+    if (!router.ready()) {
+        if (uf_injected()) return;
+        Router::Keys held;
+        for (int vk = 8; vk < 255; ++vk)
+            if ((vk < 16 || vk > 18) && uf_down(vk)) held.set(vk);
+        router.confirm(held);
+    }
+    measured = proof->measured;
+    reason = 0;
+}
+
+int Controller::event(int key, int flags) {
+    if (isolated) return 0;
+    if (!stopped && router.ready()) guardFocus();
+    const bool before = router.remote();
+    bool blocked = (flags & 4) != 0;
+    for (int vk : {1, 2, 4, 5, 6}) blocked |= uf_down(vk) != 0;
+    auto result = router.key(key, flags & 1, probe.now(), flags & 2, blocked);
+    if (before != router.remote()) sent = false;
+    if (!result.action) return result.consume;
+
+    guardFocus();
+    if (!router.claim(result)) { drop(3); return 1; }
+    const auto frame = encode(pair, count++, *result.action);
+    if (!frame || !uf_send(frame->data(), int32_t(frame->size()))) { drop(3); return 1; }
+    // 窗口消息入队只表示尝试过一次，不代表目标已执行。
+    posted = count;
+    sent = true;
+    if (count == 4) drop(9);
+    return 1;
+}
+
+void Controller::present() {
+    while (logged < posted) {
+        std::printf("controller slot=%d suppressed=1 requested=1 confirmed=unknown\n", ++logged);
+        std::fflush(stdout);
+    }
+    displayed = router.view();
+    const auto name = !displayed.remote ? "" : sample ? "书桌 Mac" : label.c_str();
+    int message = sample ? 1 : isolated ? (rechecked ? 8 : 2) : sent ? 7 : reason;
+    uf_display(router.ready(), displayed.remote, sample, name, message);
+}
+
+bool Controller::canStop() {
+    if (!stopped) return false;
+    if (!router.draining()) return true;
+    if (!drainStart) drainStart = probe.now();
+    if (probe.now() - *drainStart < 5000) return false;
+    for (int vk : {9, 20, 37, 39, 83}) if (uf_down(vk)) return false;
+    return true;
+}
+
+int Controller::process(int kind, int key, int flags) {
+    switch (kind) {
+    case UF_REFRESH: refresh(); break;
+    case UF_KEY: return event(key, flags);
+    case UF_BLUR: if (!isolated) drop(5); break;
+    case UF_PRESS: pressed = displayed; return 0;
+    case UF_RELEASE: pressed.reset(); return 0;
+    case UF_CHOICE:
+        refresh();
+        rechecked = true;
+        if (router.choose(pressed.value_or(displayed))) sent = false;
+        break;
+    case UF_SAMPLE:
+        if (!isolated) return 0;
+        sample = !sample;
+        rechecked = false;
+        if (sample) router.confirm(); else router.reset();
+        break;
+    case UF_MOUSE: router.cancelTap(); return 0;
+    default: drop(3); break;
+    }
+    present();
+    return canStop();
+}
+}

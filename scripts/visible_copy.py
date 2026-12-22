@@ -13,8 +13,8 @@ def findings(text):
 
 def scan(root: Path):
     paths = list(root.glob('README*.md')) + list(root.glob('docs/**/*.md'))
-    paths += [p for directory in ('Sources', 'Assets', 'scripts') for p in (root / directory).rglob('*')
-              if p.suffix in ('.swift', '.strings', '.xcstrings', '.svg', '.json', '.c', '.h', '.ps1', '.zsh', '.plist')]
+    paths += [p for directory in ('Sources', 'Assets', 'scripts', 'Windows') for p in (root / directory).rglob('*')
+              if p.suffix in ('.swift', '.strings', '.xcstrings', '.svg', '.json', '.c', '.h', '.cpp', '.hpp', '.ps1', '.zsh', '.plist')]
     paths.extend(p for p in (root / 'ROADMAP.md', root / 'scripts/uuflow') if p.is_file())
     result = []
     for path in sorted(paths):

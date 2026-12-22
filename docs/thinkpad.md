@@ -1,64 +1,44 @@
-# ThinkPad 上的 UUFlow 验证
+# 在 Windows 上试用 UUFlow
 
-先同步任务分支。保留原目录和本机改动，每轮用单独的干净目录。首轮基线为 5421c0bb0e92ef57f6720a1fa7d901df14ae7346。下列命令使用 GitHub 上的任务分支，即使本机曾经从离线包克隆，也不会再从旧包读取。
+先在 [Windows x64 构建记录](https://github.com/YuukiAS/UUFlow/actions/workflows/windows.yml?query=branch%3Acodex%2Fuuflow-g1-g5-20261220) 找到指定提交的成功运行。下载同一次运行的 `UUFlow-win-x64.zip` 和 `Windows-evidence`。把后者解压到同一目录，保留应用压缩包。已有源码目录和旧版试验结果保持原样。试用电脑无需安装 Swift、Git 或开发工具。
 
-## 取得候选
+## 核对和启动
 
-在 x64 开发者 PowerShell 中执行。先设置以下变量。已有仓库时把最后一行换成仓库绝对路径。收到更新的最低提交号时，把 $baseline 换成该完整提交号。
+由 Windows 端执行人员在下载目录打开 PowerShell。将交接中的 40 位提交号填入脚本的 $expected 变量。提交、校验值或文件不符时停止，保留第一条错误。
 
 ~~~powershell
+& {
+$expected = '填入完整提交号'
 $ErrorActionPreference = 'Stop'
-$url = 'https://github.com/YuukiAS/UUFlow.git'
-$branch = 'codex/uuflow-g1-g5-20261220'
-$baseline = '5421c0bb0e92ef57f6720a1fa7d901df14ae7346'
-$repo = Join-Path $PWD ('UUFlow-source-' + [guid]::NewGuid().ToString('N'))
-~~~
-
-首次使用才需要克隆。
-
-~~~powershell
-git clone --single-branch --branch $branch --no-checkout $url $repo
-if ($LASTEXITCODE -ne 0) { throw 'clone failed' }
-~~~
-
-每次收到新提交都在同一开发者环境的初始目录执行下段。相同提交可沿用结果。下段会拒绝早于指定版本的提交。
-
-~~~powershell
-git -C $repo fetch --no-tags $url "refs/heads/$branch"
-if ($LASTEXITCODE -ne 0) { throw 'fetch failed' }
-$expected = git -C $repo rev-parse --verify 'FETCH_HEAD^{commit}'
-if ($LASTEXITCODE -ne 0) { throw 'missing candidate' }
-git -C $repo merge-base --is-ancestor $baseline $expected
-if ($LASTEXITCODE -ne 0) { throw 'wrong branch' }
-$dest = Join-Path (Split-Path -Parent $repo) ('UUFlow-test-' + [guid]::NewGuid().ToString('N'))
-git -C $repo worktree add --detach $dest $expected
-if ($LASTEXITCODE -ne 0) { throw 'worktree failed' }
-$expected
-~~~
-
-## 构建和隔离试用
-
-阅读本次提交的 AGENTS.md、GOALS.md、ROADMAP.md、docs/development.md 和 docs/controller.md。按仓库要求登记本次运行并预检。记录已有的 Windows、Swift 6、Visual Studio C++、SDK、Git 和 Python 3 版本。工具不足时先完成其余检查，保留第一条错误。不要更改系统执行策略。
-
-~~~powershell
-Push-Location -LiteralPath $dest
-$previous = @($env:TEMP, $env:TMP, $env:TMPDIR)
-try {
-    $tmp = New-Item -ItemType Directory -Path 'build\tmp' -Force
-    $env:TEMP = $env:TMP = $env:TMPDIR = $tmp.FullName
-    ./scripts/controller/windows.ps1 -ExpectedCommit $expected
-} finally {
-    $env:TEMP, $env:TMP, $env:TMPDIR = $previous
-    Pop-Location
+$zip = 'UUFlow-win-x64.zip'
+$report = Get-Content -LiteralPath diagnostics.txt
+if ($expected -notmatch '^[0-9a-f]{40}$' -or
+    $report -notcontains "candidate=$expected" -or
+    $report -notcontains 'unpacked=PASS hooks=off live=untested') { throw 'Wrong build' }
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+if ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -ne "$hash  $zip" -or
+    $report -notcontains "sha256=$hash") { throw 'Wrong archive' }
+$dest = Join-Path $PWD ('trial-' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath $zip -DestinationPath $dest
+$exe = Join-Path $dest 'UUFlow\UUFlow.exe'
+$p = Start-Process -FilePath $exe -ArgumentList '--self-test' -PassThru
+if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'Self-test timeout' }
+if ($p.ExitCode -ne 0) { throw "Self-test exit $($p.ExitCode)" }
+$tray = Start-Process -FilePath $exe -PassThru
+if ($tray.WaitForExit(2000)) { throw "Tray exit $($tray.ExitCode)" }
+if ($tray.Path -ne $exe) { throw 'Wrong tray process' }
+$tray.Id
 }
 ~~~
 
-脚本核对当前提交，运行共享测试及双进程回归，打包发布版本，再从解包目录做隐藏窗口自测。首轮基线有 35 项共享测试、12 个配对场景、6 个模拟效果、4 个错误对照和 2 个过期反例。检查断管、错编号、错值、超时及恢复。后续版本按该提交的用例计数，不能以零项或部分通过代替全套结果。
-
-另从新解包目录正常打开程序，点托盘图标，开始隔离试用、切到远端、回到本机、结束并退出。只验证隔离入口。不要启用转发、挂钩、连接真实会话、安装服务或修改系统设置。真实按键另行确认。
+隐藏窗口自测通过后会正常启动。点击通知区域的 UUFlow 图标，选择「开始隔离试用」，切到远端再切回本机。结束试用，关闭并重开面板，最后退出。确认本机大写状态显示与系统一致。系统拦截运行时保留提示，不关闭安全防护。
 
 ## 交回结果
 
-首个失败先反馈完整提交号、命令、退出码和脱敏错误。通过后报告用例数、解包自测、托盘实测、ZIP 路径与 SHA-256、诊断文件位置和未验项。诊断原文留在本机。不要提交设备标识、窗口标题、输入、账号或本地日志。
+记录提交号、压缩包校验值、Windows 版本、已有工具链情况、自测退出码、托盘是否可见及实际操作结果。失败时附第一条脱敏错误和复现步骤。日志留在本机，不上传设备名、窗口标题、按键或账号。普通试用不启用转发、不挂钩、不安装服务。真实联调另行确认。
 
-Windows 端负责原生验证和问题定位，主作者统一修改源码及文案。待修复推送后只同步有变化的版本，复验原失败项和受影响的入口。保留每轮证据，勿合并或推送。
+## 复现构建
+
+仅构建机需要 Git、CMake 3.21 以上版本、Visual Studio 2022 的 MSVC x64 组件和 Windows SDK。同步任务分支 `codex/uuflow-g1-g5-20261220`，在指定提交的独立干净工作树中阅读仓库约定和[控制端说明](controller.md)。使用 PowerShell 运行 `./scripts/controller/windows.ps1 -ExpectedCommit $expected`。保留脚本输出的独立目录和诊断记录。无需更改系统执行策略。
+
+脚本运行路由、托盘回调、身份检查和隐藏窗口测试，核对 x64 架构、静态运行库及导入表。解压后只用系统路径再测一次。压缩包含程序、图标、项目许可证和 C++/WinRT 许可声明。旧 Swift 脚本 `windows-swift.ps1` 保留作迁移核对。

@@ -1,0 +1,113 @@
+#include "controller.hpp"
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+using namespace uu;
+static bool focused = true, accept = true, ready, remote, sample;
+static uint64_t tick = 100;
+static int sends, reason;
+static Frame frame;
+static void check(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
+int32_t uf_focused() { return focused; }
+static bool injected = false;
+int32_t uf_injected() { return injected; }
+int32_t uf_down(int32_t vk) { return injected && vk == 160; }
+int32_t uf_send(const int32_t* data, int32_t size) {
+    check(focused && size == 8, "bad post");
+    std::copy_n(data, size, frame.begin());
+    ++sends;
+    return accept;
+}
+void uf_display(int32_t valid, int32_t dest, int32_t demo, const char* name, int32_t code) {
+    ready = valid; remote = dest; sample = demo; reason = code;
+    check(bool(*name) == remote, "label");
+}
+class Fake : public Probe {
+public:
+    std::optional<Proof> next;
+    uint64_t now() override { return tick; }
+    void cancel() override { next.reset(); }
+    std::optional<Proof> poll() override { auto proof = next; next.reset(); return proof; }
+};
+
+int main() try {
+    Fake probe;
+    Controller demo(probe);
+    demo.process(UF_REFRESH);
+    check(!ready && !remote && !sample, "isolation");
+    demo.process(UF_PRESS);
+    demo.process(UF_SAMPLE);
+    demo.process(UF_CHOICE);
+    check(ready && !remote && sample, "stale snapshot");
+    demo.process(UF_RELEASE);
+    demo.process(UF_CHOICE);
+    check(remote && sample && !demo.process(UF_KEY, 20, 1), "sample intercepted");
+    demo.process(UF_SAMPLE);
+    check(!sample && !remote && !sends, "sample leaked");
+
+    Controller c(probe, "1234", "demo");
+    auto arm = [&] {
+        probe.next = Proof{tick, true};
+        c.process(UF_REFRESH);
+        check(ready && !remote, "not local");
+        c.process(UF_KEY, 162, 1);
+        c.process(UF_KEY, 162, 0);
+        c.process(UF_REFRESH);
+        check(remote, "tap");
+    };
+    injected = true;
+    probe.next = Proof{tick, true};
+    c.process(UF_REFRESH);
+    check(!ready, "injected modifier during focus");
+    injected = false;
+    arm();
+    c.process(UF_KEY, 162, 5);
+    c.process(UF_KEY, 162, 0);
+    c.process(UF_REFRESH);
+    check(remote, "injected modifier plus Ctrl");
+    c.process(UF_KEY, 164, 5);
+    check(!c.process(UF_KEY, 9, 5), "injected modifier plus Alt+Tab");
+    c.process(UF_KEY, 9, 0);
+    c.process(UF_KEY, 164, 0);
+    check(c.process(UF_KEY, 20, 1), "caps leak");
+    focused = false;
+    check(c.process(UF_KEY, 20, 0) && !sends, "focus loss");
+    focused = true;
+    arm();
+    tick += 1500;
+    check(!c.process(UF_KEY, 20, 1) && !sends, "stale status");
+    c.process(UF_KEY, 20, 0);
+    probe.next = Proof{tick - 901, true};
+    c.process(UF_REFRESH);
+    check(!ready, "delayed result");
+    arm();
+    probe.next = Proof{tick, false};
+    c.process(UF_REFRESH);
+    check(!remote && !ready, "target changed");
+    arm();
+    for (int i = 0; i < 4; ++i) {
+        check(c.process(UF_KEY, 20, 1) && c.process(UF_KEY, 20, 0), "caps");
+        check(sends == i + 1 && frame == encode("1234", i, Action::switchInputSource), "wrong slot");
+        check(c.process(UF_REFRESH) == (i == 3), "expiry");
+    }
+    check(!ready && !remote && reason == 9, "last confirmation");
+    check(!c.process(UF_KEY, 20, 1) && sends == 4, "extra dispatch");
+
+    Controller fail(probe, "1234", "demo");
+    probe.next = Proof{tick, true};
+    fail.process(UF_REFRESH);
+    fail.process(UF_CHOICE);
+    fail.process(UF_KEY, 164, 1);
+    accept = false;
+    check(fail.process(UF_KEY, 9, 1) && !fail.process(UF_REFRESH), "drain missing");
+    check(!remote && reason == 3 && fail.process(UF_KEY, 9, 3), "repeat leak");
+    check(fail.process(UF_KEY, 9, 0) && fail.process(UF_REFRESH) && sends == 5, "failure retried");
+    Controller timeout(probe, "1234", "demo");
+    tick += 300000;
+    check(timeout.process(UF_REFRESH) && !ready && reason == 4, "deadline");
+    std::cout << "isolation, focus, target change, expiry, four slots, failure and drain passed\n";
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

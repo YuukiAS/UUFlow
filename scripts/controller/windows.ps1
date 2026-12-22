@@ -11,74 +11,101 @@ function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
 $commit = (Invoke-Checked 'git' @('rev-parse','HEAD')).Trim()
 if ($commit -ne $ExpectedCommit) { throw 'Different candidate' }
 if (Invoke-Checked 'git' @('status','--porcelain','--untracked-files=normal')) { throw 'Use a clean isolated checkout' }
-$root = Join-Path $PWD ('build\thinkpad-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path $PWD ('build\win-' + [guid]::NewGuid().ToString('N'))
+$tree = Join-Path $root 'obj'
 $app = Join-Path $root 'UUFlow'
 $null = New-Item -ItemType Directory -Path $app -Force
 $log = Join-Path $root 'diagnostics.txt'
-$utf8 = [System.Text.UTF8Encoding]::new($false)
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    "folder=$root" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+}
 function Write-Result([string]$Line) {
-    [System.IO.File]::AppendAllText($log, $Line + [Environment]::NewLine, $utf8)
+    [System.IO.File]::AppendAllText($log, $Line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 }
 Write-Result "candidate=$commit"
 Write-Output $log
+$stage = 'configure'
 try {
-    $swift = (Get-Command swift.exe -CommandType Application).Source
-    $dump = (Get-Command dumpbin.exe -CommandType Application).Source
-    $venv = Join-Path $root 'venv'
-    if (Get-Command py.exe -ErrorAction SilentlyContinue) {
-        Invoke-Checked 'py.exe' @('-3','-m','venv','--without-pip',$venv)
-    } else {
-        Invoke-Checked 'python.exe' @('-m','venv','--without-pip',$venv)
+    Invoke-Checked 'cmake' @('-S','Windows','-B',$tree,'-G','Visual Studio 17 2022','-A','x64')
+    $stage = 'build'
+    Invoke-Checked 'cmake' @('--build',$tree,'--config','Release','--parallel','2')
+    $stage = 'test'
+    Invoke-Checked 'ctest' @('--test-dir',$tree,'-C','Release','--no-tests=error','--output-on-failure','-V') |
+        Tee-Object -Variable transcript
+    $summary = $transcript -join [Environment]::NewLine
+    foreach ($test in @('contract','callbacks','identity','panel')) {
+        if ($summary -notmatch ("Test #\d+: " + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
+        Write-Result "$test=PASS"
     }
-    Invoke-Checked "$venv\Scripts\python.exe" @('-IB','scripts/controller/windows_check.py',$log,$swift,'ControllerCoreTests','scripts/controller/check.py')
-    $bin = (Invoke-Checked $swift @('build','-c','release','--show-bin-path') | Select-Object -Last 1).Trim()
+    foreach ($line in $transcript) {
+        if ($line -match '^\d+: (\d+ (routes|frames) passed)$') { Write-Result $Matches[1] }
+    }
+    $stage = 'imports'
+    $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs = Invoke-Checked $vswhere @('-latest','-version','[17.0,18.0)','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath')
+    $dump = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (!$dump) { throw 'dumpbin unavailable' }
+    $bin = Join-Path $tree 'Release'
+    Copy-Item -LiteralPath "$bin\UUFlow.exe","$bin\Controller.ico",'LICENSE','Windows/THIRD-PARTY.txt' -Destination $app
     $exe = Join-Path $app 'UUFlow.exe'
-    Copy-Item -LiteralPath (Join-Path $bin 'UUFlowTray.exe') -Destination $exe
-    Copy-Item -LiteralPath 'Assets\AppIcon\Controller.ico' -Destination $app
-    $roots = @($bin, (Split-Path $swift)) + @($env:Path -split ';' | Where-Object { $_ -and $_ -match '\\Swift\\' })
-    $queue = [System.Collections.Generic.Queue[string]]::new()
-    $queue.Enqueue($exe)
-    while ($queue.Count -gt 0) {
-        $image = $queue.Dequeue()
-        $deps = Invoke-Checked $dump @('/nologo','/dependents',$image)
-        foreach ($line in $deps) {
-            if ($line -notmatch '^\s*([A-Za-z0-9._+-]+\.dll)\s*$') { continue }
-            $dll = $Matches[1]
-            if ($dll -match '^(api-ms-|ext-ms-)' -or (Test-Path -LiteralPath (Join-Path $app $dll))) { continue }
-            if (Test-Path -LiteralPath "$env:SystemRoot\System32\$dll") { continue }
-            $found = $roots | ForEach-Object { Join-Path $_ $dll } |
-                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-            if (!$found) { throw "Missing runtime: $dll" }
-            Copy-Item -LiteralPath $found -Destination $app
-            $queue.Enqueue((Join-Path $app $dll))
+    $headers = Invoke-Checked $dump @('/nologo','/headers',$exe)
+    if (!($headers -match '^\s*8664\s+machine\s+\(x64\)')) { throw 'Wrong architecture' }
+    Write-Result 'architecture=x64 runtime=MT license=MIT'
+    $imports = Invoke-Checked $dump @('/nologo','/imports',$exe)
+    $libraries = @($imports | ForEach-Object {
+        if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
+    } | Sort-Object -Unique)
+    if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
+    foreach ($dll in $libraries) {
+        Write-Result "import=$dll"
+        if ($dll -notmatch '^(kernel32|user32|gdi32|shell32|advapi32|dwmapi|ole32|oleaut32|combase|rpcrt4|bcrypt|ntdll|shcore|api-ms-win-(core|security|eventing|shcore)-[a-z0-9-]+)\.dll$') {
+            throw "Unexpected import $dll"
         }
     }
+    $stage = 'package'
     $zip = Join-Path $root 'UUFlow-win-x64.zip'
     Compress-Archive -LiteralPath $app -DestinationPath $zip
     $trial = Join-Path $root 'unpacked'
     Expand-Archive -LiteralPath $zip -DestinationPath $trial
     $app = Join-Path $trial 'UUFlow'
-    $exe = Join-Path $app 'UUFlow.exe'
-    # Run only the isolated Win32 control test with toolchain DLL paths removed.
+    $files = Get-ChildItem $trial -Recurse -File -Force
+    if ($files.Count -ne 4) { throw 'Unexpected archive contents' }
+    foreach ($name in @('UUFlow.exe','Controller.ico','LICENSE','THIRD-PARTY.txt')) {
+        if (!(Test-Path -LiteralPath (Join-Path $app $name) -PathType Leaf)) { throw "Missing $name" }
+    }
+    $stage = 'unpacked'
     $saved = $env:Path
     Push-Location $app
     try {
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-        $info = [System.Diagnostics.ProcessStartInfo]::new($exe, '--self-test')
-        $info.UseShellExecute = $false
-        $info.WorkingDirectory = $app
-        $p = [System.Diagnostics.Process]::Start($info)
-        if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'Trial self-test timeout' }
-        if ($p.ExitCode -ne 0) { throw "Tray test exit $($p.ExitCode)" }
+        $exe = Join-Path $app 'UUFlow.exe'
+        function Test-Entry([string]$Flags, [int]$Expected) {
+            $info = [System.Diagnostics.ProcessStartInfo]::new($exe, $Flags)
+            $info.UseShellExecute = $false
+            $info.WorkingDirectory = $app
+            $info.EnvironmentVariables.Remove('UUFLOW_CONTROLLER_PROFILE')
+            $info.EnvironmentVariables.Remove('UUFLOW_PILOT')
+            $proc = [System.Diagnostics.Process]::Start($info)
+            try {
+                if (!$proc.WaitForExit(20000)) { $proc.Kill(); throw 'Entry timeout' }
+                if ($proc.ExitCode -ne $Expected) { throw "Entry exit $($proc.ExitCode)" }
+                Write-Result "$Flags exit=$Expected"
+            } finally { $proc.Dispose() }
+        }
+        Test-Entry '--self-test' 0
+        Test-Entry '--unknown' 2
+        Test-Entry '--pilot' 11
     } finally {
         $env:Path = $saved
         Pop-Location
     }
-    Write-Result "self-test=PASS"
-    Write-Result ((Get-FileHash -Algorithm SHA256 $zip).Hash)
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$zip.sha256", "$digest  UUFlow-win-x64.zip" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
+    Write-Result "sha256=$digest"
+    Write-Result 'unpacked=PASS hooks=off live=untested'
     Write-Output $zip
-    Write-Output $log
 } catch {
-    Write-Result ("build=FAIL " + $_.Exception.Message)
+    Write-Result "failed=$stage"
     throw
 }

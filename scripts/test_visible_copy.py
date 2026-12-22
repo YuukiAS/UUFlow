@@ -31,7 +31,7 @@ class VisibleCopyTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as work:
             root = Path(work)
-            paths = ('Sources/Tray/ui.c', 'Sources/Tray/ui.h', 'scripts/controller/windows.ps1',
+            paths = ('Windows/src/tray.cpp', 'Windows/src/tray.hpp', 'Sources/Tray/ui.c', 'Sources/Tray/ui.h', 'scripts/controller/windows.ps1',
                      'scripts/keyboard/package-trial.zsh', 'scripts/uuflow', 'ROADMAP.md')
             for path in paths:
                 target = root / path

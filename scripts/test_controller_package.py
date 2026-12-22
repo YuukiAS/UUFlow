@@ -52,8 +52,21 @@ class WindowsPackageTests(unittest.TestCase):
 
     def test_handoff_is_trial_only(self):
         script = (ROOT / 'scripts/controller/windows.ps1').read_text(encoding='utf-8')
-        for needle in ('--self-test', 'Compress-Archive', 'swift', 'Controller.ico', 'Get-FileHash',
-                       'ControllerCoreTests', 'scripts/controller/check.py', 'ExpectedCommit', 'dumpbin'):
+        for needle in ('--self-test', 'Compress-Archive', 'cmake', 'Controller.ico', 'Get-FileHash',
+                       'ctest', '--no-tests=error', 'ExpectedCommit', 'dumpbin', '/imports', 'LICENSE', 'UUFlow-win-x64.zip', 'SHA256', '8664'):
             self.assertIn(needle, script)
         for needle in ('Start-Service', 'Set-ExecutionPolicy', 'Start-Process', 'Invoke-Expression'):
             self.assertNotIn(needle, script)
+
+    def test_native_build_and_reference(self):
+        cmake = (ROOT / 'Windows/CMakeLists.txt').read_text()
+        for token in ('CMAKE_CXX_STANDARD 20', 'CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded',
+                      'add_executable(UUFlow WIN32', 'tray.c', 'NAME identity', 'NAME panel'):
+            self.assertIn(token, cmake)
+        self.assertNotIn('swift', cmake.lower())
+        old = (ROOT / 'scripts/controller/windows-swift.ps1').read_text()
+        self.assertIn('ControllerCoreTests', old)
+        flow = (ROOT / '.github/workflows/windows.yml').read_text()
+        for item in ('contents: read', 'archive: false', 'persist-credentials: false', 'windows.ps1'):
+            self.assertIn(item, flow)
+        self.assertNotIn('swift', flow.lower())

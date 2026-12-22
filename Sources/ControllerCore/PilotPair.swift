@@ -3,6 +3,7 @@ public struct PilotPair: Sendable {
     private let rank: Int
     private var started: UInt64?
     private var buffer: [Int] = []
+    public private(set) var lostFrame = false
     private var inbox = Pilot.Inbox()
     public var count: Int { inbox.count }
     public static let length = 8
@@ -47,6 +48,7 @@ public struct PilotPair: Sendable {
     }
 
     public mutating func accept(_ code: Int, at now: UInt64) -> ShortcutRouter.Intent? {
+        guard !lostFrame, count < 4 else { return nil }
         if code == 13 {
             cancel()
             buffer.append(code)
@@ -59,9 +61,14 @@ public struct PilotPair: Sendable {
         guard buffer.count == Self.length else { return nil }
         defer { cancel() }
         let width = ShortcutRouter.Intent.allCases.count
-        for intent in ShortcutRouter.Intent.allCases {
-            let action = 13 + count * width + intent.rawValue
-            if buffer == keys(action) { return inbox.receive(action, trusted: true) }
+        // 只在校验正确且属于同一配对的后续帧到达时判定丢帧。旧帧不能补执行。
+        for slot in count..<4 {
+            for intent in ShortcutRouter.Intent.allCases {
+                let action = 13 + slot * width + intent.rawValue
+                guard buffer == keys(action) else { continue }
+                guard slot == count else { lostFrame = true; return nil }
+                return inbox.receive(action, trusted: true)
+            }
         }
         return nil
     }

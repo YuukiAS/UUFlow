@@ -92,6 +92,11 @@ public struct Pilot: Sendable {
         if router.ready || router.reason != why { router.reset(why) }
     }
 
+    public func frameDeadline(at now: UInt64, until: UInt64) -> UInt64? {
+        guard now < until, router.ready, let proof, proof <= now, now - proof < 1500 else { return nil }
+        return min(until, now + min(400, 1500 - (now - proof)))
+    }
+
     // 内部编号由 PilotPair 编成一帧。槽位只前进，不重发。
     public mutating func consume(_ request: ShortcutRouter.Request, focused: Bool, at now: UInt64) -> Int? {
         check(focused: focused, at: now)

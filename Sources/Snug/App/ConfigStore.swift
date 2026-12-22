@@ -6,12 +6,20 @@ import SnugCore
 
 @MainActor
 final class ConfigStore {
-    private let file: JSONFile<AppConfig>
+    private let file: JSONFile<AppConfig>?
     private(set) var config: AppConfig
 
     init(url: URL) {
-        file = JSONFile(url: url)
-        config = file.loadOrQuarantine() ?? AppConfig()
+        let source = JSONFile<AppConfig>(url: url)
+        file = source
+        config = source.loadOrQuarantine() ?? AppConfig()
+    }
+
+    /// 联调读取一次现有配置。既不隔离损坏文件，也不把试验中的迁移写回正式配置。
+    init?(trialSnapshot url: URL) {
+        guard case let .loaded(value) = JSONFile<AppConfig>(url: url).load() else { return nil }
+        file = nil
+        config = value
     }
 
     /// 交回是不是真的改了：值没变不写盘（拖滑块时同一档会反复设）
@@ -20,7 +28,7 @@ final class ConfigStore {
         var next = config
         try change(&next)
         guard next != config else { return false }
-        try file.save(next)
+        try file?.save(next)
         config = next
         return true
     }

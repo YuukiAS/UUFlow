@@ -175,6 +175,10 @@ for t in json.load(sys.stdin)["targets"]:
   [[ -z $hits ]] || die "只有 $registry 能 import 适配器：\n$hits"
   hits="$(scan -rHnE "$import_stmt" Sources/Remotes/*/Logic(N) /dev/null | scan -vE "^[^:]+:[0-9]+:${import_stmt#^}(Foundation|SnugCore)(\.[[:alnum:]_.]+)?[[:space:]]*(//.*)?\$")"
   [[ -z $hits ]] || die "适配器 Logic 只能 import Foundation 和 SnugCore：\n$hits"
+  # Windows 和 Swift 共用的数据目录须精确匹配，不能藏入未登记的源码或测试。
+  local -a contract=(Tests/ControllerContract/*(DN:t))
+  [[ "${(j: :)contract}" == "actions.def frames.txt routes.txt" ]] || die "控制端共用样例不完整或多出文件"
+  declared+=(Tests/ControllerContract)
   actual=(Tests/*(/N) Tests/Remotes/*(/N)); declared=(${(o)declared}); actual=(${(o)${actual:#Tests/Remotes}})
   [[ "${(j: :)declared}" == "${(j: :)actual}" ]] || die "测试目标与 Tests 目录不一致"
   local live_registry="$(sed -E 's#//.*##' $registry)" live_drivers="$(sed -E 's#//.*##' $drivers)"
@@ -192,6 +196,8 @@ cmd_check() {
   step "远控适配层边界"; check_remote_boundaries
   step "swift build（全部产物）"; swift build
   step "swift test"; swift test
+  step "控制端共用样例"; sh scripts/controller/parity.sh
+  step "接收试验配置隔离"; sh scripts/controller/config.sh
   step "scripts 的 Python 单测"; python3 -B -m unittest discover -s scripts -p 'test_*.py'
   print -- "✅ check 通过"
 }

@@ -98,3 +98,56 @@ extension ActionTests {
         #expect(router.acceptOnce(b) == true)
     }
 }
+
+extension ActionTests {
+    @Test func macNativeKeysAndModifiers() {
+        let cases: [(UInt16, Router.Key)] = [
+            (59, .leftControl), (62, .rightControl), (58, .alt), (61, .rightAlt),
+            (56, .shift), (60, .rightShift), (48, .tab), (123, .left), (124, .right),
+            (1, .s), (55, .system), (54, .rightSystem), (8, .other(8))
+        ]
+        for (raw, expected) in cases { #expect(Router.macKey(raw) == expected) }
+        for intent in Router.Intent.allCases {
+            let modifiers = intent.macModifiers
+            #expect((modifiers != nil) == (intent != .switchInputSource))
+            #expect(modifiers?.contains(.alt) ?? true)
+            #expect((modifiers?.contains(.shift) ?? false) == (intent == .region))
+            #expect((modifiers?.contains(.leftControl) ?? false) == (intent == .previousSpace || intent == .nextSpace))
+        }
+    }
+
+    @Test func lossStopsRoundAndExpiryIsVisible() throws {
+        let pair = try #require(PilotPair("4321"))
+        var queue = PilotQueue(pair)
+        for code in pair.keys(18) { #expect(queue.receive(code, now: 10) == nil) }
+        #expect(queue.lostFrame)
+        for code in pair.keys(13) { #expect(queue.receive(code, now: 20) == nil) }
+        #expect(queue.next(at: 20) == nil)
+        var recovered = PilotQueue(pair)
+        for code in pair.keys(13) { _ = recovered.receive(code, now: 1) }
+        for code in pair.keys(18) { _ = recovered.receive(code, now: 10) }
+        #expect(recovered.next(at: 1802)?.slot == 2)
+        #expect(recovered.expired == [1])
+        #expect(!recovered.lostFrame)
+    }
+}
+
+extension ActionTests {
+    @Test func checkAgeImmediatelyBeforePosting() throws {
+        let pair = try #require(PilotPair("1234"))
+        var queue = PilotQueue(pair)
+        for key in pair.keys(13) { _ = queue.receive(key, now: 100) }
+        let queued = queue.next(at: 1899)
+        let action = try #require(queued)
+        #expect(action.fresh(at: 1900))
+        #expect(!action.fresh(at: 1901))
+        #expect(!action.fresh(at: 99))
+        var pilot = Pilot(platform: .mac)
+        pilot.observe("A", at: 1000, measured: 900)
+        let limit = try #require(pilot.frameDeadline(at: 2100, until: 3100))
+        #expect(limit == 2400)
+        #expect(pilot.frameDeadline(at: 1500, until: 1550) == 1550)
+        #expect(pilot.frameDeadline(at: 1500, until: 3000) == 1900)
+        #expect(pilot.frameDeadline(at: 2400, until: 3000) == nil)
+    }
+}

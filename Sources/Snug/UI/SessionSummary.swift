@@ -22,6 +22,7 @@ struct KeyboardPolicyRow: View {
                 }
                 Spacer()
                 Button(linked ? KeyboardText.stop : KeyboardText.enable) { intents.setKeyboardLink(!linked) }
+                    .disabled(state.receivingTrial)
                     .fixedSize()
             }
         }

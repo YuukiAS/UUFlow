@@ -288,6 +288,7 @@ struct GeneralPage: View {
                 Toggle(isOn: Binding(get: { state.launchAtLogin }, set: { intents.setLaunchAtLogin($0) })) {
                     SettingLabel("开机启动", tile: MacTokens.IconTile.launchAtLogin)
                 }
+                .disabled(state.receivingTrial)
             }
             Section("权限") {
                 LabeledContent {

@@ -24,6 +24,7 @@ final class AppController: Sendable {
     var coverWorkspace: (() -> Void)?
 
     let store: ConfigStore
+    let receivingTrial: Bool
     /// --preview-screens：不等远程就建出开着的屏
     private let preview: Bool
     /// 登记的远控适配器，按登记顺序（两家同时报在场时归第一家）
@@ -46,19 +47,26 @@ final class AppController: Sendable {
     private let anchor = (date: Date(), uptime: ProcessInfo.processInfo.systemUptime)
 
     init(paths: SnugPaths, mode: LaunchMode = .app) {
+        receivingTrial = mode == .receivePilot
         preview = mode == .previewScreens
         let initialState = AppState()
         state = initialState
-        if mode == .receivePilot {
+        if receivingTrial {
+            guard let snapshot = ConfigStore(trialSnapshot: paths.config) else {
+                Log.warn("receiver config unavailable")
+                exit(3)
+            }
+            store = snapshot
             initialState.accessibilityTrusted = AX.isTrusted
             guard let receiver = ControllerReceiver.enabled(state: initialState) else {
                 FileHandle.standardError.write(Data("未启动接收试验。请确认使用单个应用实例，核对本轮配对和已有权限。\n".utf8))
                 exit(3)
             }
             self.receiver = receiver
+        } else {
+            store = ConfigStore(url: paths.config)
         }
         keyboardOutput = KeyboardOutput(paths: paths)
-        store = ConfigStore(url: paths.config)
         let devices = Self.loadDevices()
         let helper = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         let windows = WindowService()
@@ -68,6 +76,7 @@ final class AppController: Sendable {
         catalog = AppCatalog(apps: apps, windows: windows, excluding: Set(remotes.flatMap(\.identity.bundleIDs)))
         touch = TouchTap(injectors: remotes.map(\.identity.injector))
         state.config = store.config
+        state.receivingTrial = receivingTrial
         state.previewing = preview
         state.devices = devices
         state.accessibilityTrusted = AX.isTrusted
@@ -196,7 +205,7 @@ final class AppController: Sendable {
     }
 
     func setKeyboardLink(_ enabled: Bool) {
-        guard !preview, !state.policyPending, !state.quitting else { return }
+        guard !preview, !receivingTrial, !state.policyPending, !state.quitting else { return }
         refreshKeyboard()
         requestedLink = enabled
         guard state.keyboardLink == (enabled ? .manual : .automatic), !enabled || !keyboardOutput.writeFailed else {

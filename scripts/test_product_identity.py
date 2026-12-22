@@ -11,6 +11,16 @@ def text(path):
 
 
 class ProductIdentityContractTests(unittest.TestCase):
+    def test_receiver_cannot_change_persistent_links(self):
+        controller = text("Sources/Snug/App/AppController.swift")
+        link = controller.split("func setKeyboardLink", 1)[1].split("func selectKeyboard", 1)[0]
+        self.assertLess(link.index("!receivingTrial"), link.index("KeyboardOutput.select"))
+        self.assertIn("state.receivingTrial = receivingTrial", controller)
+        for surface in ("SessionSummary", "SettingsWindow"):
+            self.assertIn(".disabled(state.receivingTrial)", text(f"Sources/Snug/UI/{surface}.swift"))
+        intent = text("Sources/Snug/App/AppController+Intents.swift").split("func setLaunchAtLogin", 1)[1]
+        self.assertLess(intent.index("!receivingTrial"), intent.index("SMAppService.mainApp.register"))
+
     def test_canonical_cli_exists_and_is_executable(self):
         cli = ROOT / "scripts" / "uuflow"
         self.assertTrue(cli.is_file())

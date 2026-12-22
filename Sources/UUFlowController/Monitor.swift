@@ -11,6 +11,7 @@ final class Monitor {
     private let cli = URL(fileURLWithPath: "/Applications/UURemote.app/Contents/Helpers/uuyc-cli")
     private var tap: CFMachPort?
     private var window: AXUIElement?
+    private var control: AXUIElement?
     private var pid: pid_t?
     private var until: UInt64 = 0
     private var lastSent: UInt64?
@@ -31,7 +32,7 @@ final class Monitor {
         if sample { return T.preview }
         if isolated { return retried ? T.recheckFailed : T.idle }
         if disabled { return AXIsProcessTrusted() ? T.unavailable : T.denied }
-        if needsRestart { return T.done }
+        if needsRestart { return pilot.exhausted && lastSent != nil ? T.lastRequest : T.done }
         if pilot.router.ready, let sent = lastSent, Pilot.now - sent < 2000 { return T.receipt }
         return nil
     }
@@ -47,7 +48,9 @@ final class Monitor {
     func action(_ displayed: ShortcutRouter) {
         guard !needsRestart else { return }
         if !sample { refresh(); retried = true }
+        let before = pilot.router.destination
         pilot.choose(from: displayed)
+        if before != pilot.router.destination { lastSent = nil }
         onChange()
     }
 
@@ -75,7 +78,8 @@ final class Monitor {
     private func drop(_ why: ShortcutRouter.Reason) {
         window = nil
         pid = nil
-        lastSent = nil
+        control = nil
+        if why != .ended { lastSent = nil }
         status.cancel()
         pilot.invalidate(why)
     }
@@ -98,7 +102,33 @@ final class Monitor {
         guard attribute(current, kAXTitleAttribute) as? String == profile.window,
               attribute(current, kAXRoleAttribute) as? String == kAXWindowRole,
               attribute(current, kAXMinimizedAttribute) as? Bool == false else { return nil }
+        guard let element = attribute(ax, kAXFocusedUIElementAttribute),
+              CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+        let focus = element as! AXUIElement
+        AXUIElementSetMessagingTimeout(focus, 0.03)
+        guard let role = attribute(focus, kAXRoleAttribute) as? String,
+              [kAXWindowRole, kAXGroupRole, kAXImageRole].contains(role),
+              CFEqual(focus, current) || isChild(focus, of: current),
+              control == nil || CFEqual(control!, focus) else { return nil }
+        control = focus
         return (app.processIdentifier, current)
+    }
+
+    private func isChild(_ element: AXUIElement, of window: AXUIElement) -> Bool {
+        guard let parent = attribute(element, kAXWindowAttribute),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(parent, window)
+    }
+
+    private func stillFocused(_ process: pid_t) -> Bool {
+        guard let window, let control, let profile,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == process,
+              attribute(window, kAXTitleAttribute) as? String == profile.window else { return false }
+        let app = AXUIElementCreateApplication(process)
+        AXUIElementSetMessagingTimeout(app, 0.01)
+        guard let focus = attribute(app, kAXFocusedUIElementAttribute),
+              let current = attribute(app, kAXFocusedWindowAttribute) else { return false }
+        return CFEqual(focus, control) && CFEqual(current, window)
     }
 
     private func sameWindow() -> Bool {
@@ -106,11 +136,18 @@ final class Monitor {
         return owner == pid && CFEqual(window, current)
     }
 
+    func finish() -> Bool {
+        guard tap != nil else { return true }
+        stopSending()
+        refresh()
+        return tap == nil
+    }
+
     func refresh() {
         guard let profile, let tap else { return }
         if needsRestart {
             drop(disabled ? .failure : .ended)
-            guard pilot.canStopListening(at: Pilot.now, held: CGEventSource.keyState(.hidSystemState, key: 48)) else { return }
+            guard pilot.canStopListening(at: Pilot.now, held: [48, 123, 124, 1].contains { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }) else { return }
             CFMachPortInvalidate(tap)
             self.tap = nil
             return
@@ -126,7 +163,7 @@ final class Monitor {
         var held = Set<ShortcutRouter.Key>()
         if !pilot.router.ready {
             for k in UInt16(0)...127 where CGEventSource.keyState(.combinedSessionState, key: k) {
-                held.insert(Self.key(k))
+                held.insert(ShortcutRouter.macKey(k))
             }
         }
         pilot.observe(profile.label, at: Pilot.now, measured: result.measured, held: held)
@@ -144,15 +181,13 @@ final class Monitor {
         tap = nil
     }
 
-    private static func key(_ key: UInt16) -> ShortcutRouter.Key {
-        switch key {
-        case 59: .leftControl
-        case 62: .rightControl
-        case 58: .alt
-        case 61: .rightAlt
-        case 48: .tab
-        default: .other(key)
-        }
+    private func matches(_ flags: CGEventFlags, _ intent: ShortcutRouter.Intent) -> Bool {
+        var active = Set<ShortcutRouter.Key>()
+        if flags.contains(.maskControl) { active.insert(.leftControl) }
+        if flags.contains(.maskShift) { active.insert(.shift) }
+        if flags.contains(.maskCommand) { active.insert(.system) }
+        if flags.contains(.maskAlternate) { active.insert(.alt) }
+        return active == intent.macModifiers
     }
 
     private static let callback: CGEventTapCallBack = { _, type, event, info in
@@ -178,28 +213,36 @@ final class Monitor {
 
     private func handle(_ raw: UInt16, down: Bool, repeated: Bool, flags: CGEventFlags) -> Bool {
         if Pilot.now >= until || pilot.exhausted { drop(.ended) }
-        let key = Self.key(raw)
+        let key = ShortcutRouter.macKey(raw)
         // 普通输入只在内存中用于取消点按。系统回调内不查询 CLI，不持久化键值。
-        if pilot.router.ready, key == .leftControl || key == .rightControl || key == .tab {
+        if pilot.router.ready, [.leftControl, .rightControl, .tab, .s, .left, .right].contains(key) {
             if !sameWindow() { drop(.lostFocus) }
         }
         pilot.check(focused: true, at: Pilot.now)
         let before = pilot.router.destination
-        let decision = pilot.router.handle(key, down: down, at: Pilot.now, repeating: repeated)
+        let dragging = [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.combinedSessionState, button: $0)
+        }
+        let blocked = (key == .leftControl || key == .rightControl) &&
+            !flags.intersection([.maskAlternate, .maskShift, .maskCommand]).isEmpty
+        let decision = pilot.router.handle(key, down: down, at: Pilot.now, repeating: repeated,
+                                           pointerHeld: dragging || blocked)
         if before != pilot.router.destination { lastSent = nil }
         switch decision {
         case .pass: return false
         case .consume: return true
         case .send(let request):
-            guard flags.contains(.maskAlternate), flags.intersection([.maskControl, .maskCommand, .maskShift]).isEmpty,
-                  let pair, let pid, let code = pilot.consume(request, focused: sameWindow(), at: Pilot.now) else {
+            guard matches(flags, request.intent),
+                  let pair, let pid, let limit = pilot.frameDeadline(at: Pilot.now, until: until),
+                  let code = pilot.consume(request, focused: true, at: Pilot.now) else {
                 stopSending()
                 return true
             }
             let slot = pilot.count - 1
             for index in pair.keys(code) {
                 let raw: [CGKeyCode] = [105, 107, 113, 106, 64, 79, 80, 90]
-                guard sameWindow(), let press = CGEvent(keyboardEventSource: nil, virtualKey: raw[index - 13], keyDown: true),
+                guard Pilot.now < limit, stillFocused(pid), Pilot.now < limit,
+                      let press = CGEvent(keyboardEventSource: nil, virtualKey: raw[index - 13], keyDown: true),
                       let lift = CGEvent(keyboardEventSource: nil, virtualKey: raw[index - 13], keyDown: false) else {
                     stopSending()
                     return true
@@ -210,7 +253,9 @@ final class Monitor {
                 lift.postToPid(pid)
             }
             lastSent = Pilot.now
-            print("controller slot=\(slot + 1) suppressed=1 requested=1 confirmed=unknown")
+            DispatchQueue.main.async {
+                print("controller slot=\(slot + 1) suppressed=1 requested=1 confirmed=unknown")
+            }
             return true
         }
     }

@@ -95,6 +95,7 @@ extension AppController: AppIntents {
 
     /// 打开没成时写明原因：在「登录项」里被关过（系统要用户去那里允许）、不在「应用程序」里，还是别的
     func setLaunchAtLogin(_ on: Bool) {
+        guard !receivingTrial else { Log.warn("receiver login-item change refused"); return }
         var failed = false
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }

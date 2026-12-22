@@ -9,6 +9,7 @@ final class Tray: NSObject, NSApplicationDelegate {
     let monitor: Monitor
     private var item: NSStatusItem?
     private var timer: Timer?
+    private var quitting = false
     private var last = ""
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 350),
                                 styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
@@ -50,12 +51,23 @@ final class Tray: NSObject, NSApplicationDelegate {
         guard !monitor.isolated else { return }
         let clock = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
+                if let self, self.quitting {
+                    if self.monitor.finish() { NSApp.reply(toApplicationShouldTerminate: true) }
+                    return
+                }
                 self?.monitor.refresh()
                 self?.update()
             }
         }
         RunLoop.main.add(clock, forMode: .common)
         timer = clock
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !monitor.finish() else { return .terminateNow }
+        quitting = true
+        panel.orderOut(nil)
+        return .terminateLater
     }
 
     @objc private func toggle() {

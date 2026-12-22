@@ -141,3 +141,13 @@ public enum LaunchModeError: Error, Equatable, Sendable, CustomStringConvertible
         }
     }
 }
+
+extension LaunchMode {
+    public func allowedInReceiver(ownHelper: @autoclosure () -> Bool) -> Bool {
+        switch self {
+        case .render, .receivePilot: true
+        case .setMode: ownHelper()
+        default: false
+        }
+    }
+}

@@ -201,3 +201,35 @@ public struct ShortcutRouter: Sendable {
         return true
     }
 }
+
+extension ShortcutRouter {
+    public static func macKey(_ key: UInt16) -> Key {
+        switch key {
+        case 59: .leftControl
+        case 62: .rightControl
+        case 58: .alt
+        case 61: .rightAlt
+        case 56: .shift
+        case 60: .rightShift
+        case 55: .system
+        case 54: .rightSystem
+        case 48: .tab
+        case 123: .left
+        case 124: .right
+        case 1: .s
+        default: .other(key)
+        }
+    }
+}
+
+extension ShortcutRouter.Intent {
+    /// 两侧同类修饰键归为一个标志，仅用于投递前与原生事件再核对。
+    public var macModifiers: Set<ShortcutRouter.Key>? {
+        switch self {
+        case .switchApplication: [.alt]
+        case .previousSpace, .nextSpace: [.alt, .leftControl]
+        case .region: [.alt, .shift]
+        case .switchInputSource: nil
+        }
+    }
+}

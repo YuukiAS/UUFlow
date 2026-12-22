@@ -174,3 +174,24 @@ struct LaunchModeTests {
         }
     }
 }
+
+extension LaunchModeTests {
+    @Test func receiverPackageEntry() throws {
+        for args in [["--set-mode", "3", "1280", "720"],
+                     ["--restore-mode", "3", "0", "540", "1170", "1080", "2340", "60", "session"]] {
+            let mode = try LaunchMode.parse(args)
+            #expect(mode.allowedInReceiver(ownHelper: true))
+            #expect(!mode.allowedInReceiver(ownHelper: false))
+        }
+        for args: [String] in [[], ["--preview-screens"], ["--dump-remote", "A"]] {
+            let mode = try LaunchMode.parse(args)
+            #expect(!mode.allowedInReceiver(ownHelper: true))
+            #expect(!mode.allowedInReceiver(ownHelper: false))
+        }
+        for args in [["--render-menu", "out"], ["--receive-pilot"]] {
+            let mode = try LaunchMode.parse(args)
+            #expect(mode.allowedInReceiver(ownHelper: false))
+        }
+        #expect(throws: LaunchModeError.self) { try LaunchMode.parse(["--keyboard-trial"]) }
+    }
+}

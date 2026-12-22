@@ -4,7 +4,8 @@ import AppKit
 import SnugCore
 import SnugSystem
 
-if Bundle.main.bundleIdentifier == "com.yuukias.uuflow.trial" || CommandLine.arguments.dropFirst().first == "--keyboard-trial" {
+let receiverTrial = Bundle.main.object(forInfoDictionaryKey: "UUFlowReceiverTrial") as? Bool == true
+if !receiverTrial, Bundle.main.bundleIdentifier == "com.yuukias.uuflow.trial" || CommandLine.arguments.dropFirst().first == "--keyboard-trial" {
     exit(MainActor.assumeIsolated { KeyboardTrial.run(check: CommandLine.arguments.contains("--self-test")) })
 }
 
@@ -16,6 +17,20 @@ do {
     FileHandle.standardError.write(Data("\(error)\n\n\(LaunchMode.usage(remotes: remotes))\n".utf8))
     exit(2)
 }
+
+// 独立接收试验包禁止普通启动，避免误开第二份主程序。
+func launchedByThisExecutable() -> Bool {
+    func executable(_ pid: pid_t) -> String? {
+        var bytes = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+        let count = Int(proc_pidpath(pid, &bytes, UInt32(bytes.count)))
+        guard count > 0 else { return nil }
+        return String(bytes: bytes.prefix(count), encoding: .utf8)
+    }
+    guard let local = executable(getpid()) else { return false }
+    return local == executable(getppid())
+}
+
+if receiverTrial, !mode.allowedInReceiver(ownHelper: launchedByThisExecutable()) { exit(11) }
 
 switch mode {
 case .render(let target, let output):

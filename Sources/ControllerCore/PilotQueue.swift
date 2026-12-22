@@ -4,10 +4,15 @@ public struct PilotQueue {
         public let intent: ShortcutRouter.Intent
         public let slot: Int
         fileprivate let time: UInt64
+        public func fresh(at now: UInt64) -> Bool {
+            now >= time && now - time <= 1800
+        }
     }
 
     private var pair: PilotPair
     private var waiting: [Action] = []
+    public var lostFrame: Bool { pair.lostFrame }
+    public private(set) var expired: [Int] = []
     public var count: Int { pair.count }
     public init(_ pair: PilotPair) { self.pair = pair }
 
@@ -23,9 +28,12 @@ public struct PilotQueue {
     }
 
     public mutating func next(at now: UInt64) -> Action? {
+        expired.removeAll()
+        guard !lostFrame else { return nil }
         while !waiting.isEmpty {
             let action = waiting.removeFirst()
-            if now >= action.time && now - action.time <= 1800 { return action }
+            if action.fresh(at: now) { return action }
+            expired.append(action.slot)
         }
         return nil
     }

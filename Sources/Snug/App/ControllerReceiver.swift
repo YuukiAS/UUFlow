@@ -12,6 +12,7 @@ final class ControllerReceiver {
         static let space = "已切换桌面"
         static let captured = "截图已复制到远端剪贴板"
         static let input = "已切换输入源"
+        static let gap = "操作次序不符，请在两端重新开始试用"
         static let pending = "操作结果待确认"
     }
 
@@ -109,16 +110,36 @@ final class ControllerReceiver {
     private func receive(_ code: Int, down: Bool, repeated: Bool) -> Bool {
         if !down { return pressed.remove(code) != nil }
         if pressed.contains(code) { return true }
-        guard authorized, !repeated, queue.count < 4 else { return false }
+        guard authorized else { return false }
+        if queue.lostFrame || queue.count >= 4 {
+            pressed.insert(code)
+            return true
+        }
+        guard !repeated else { return false }
         pressed.insert(code)
-        guard let slot = queue.receive(code, now: Pilot.now) else { return true }
+        guard let slot = queue.receive(code, now: Pilot.now) else {
+            if queue.lostFrame {
+                epoch += 1
+                cancelScreenshot()
+                queue.cancel()
+                state.controllerFeedback = Copy.gap
+                Log.warn("receiver rejected=sequence")
+            }
+            return true
+        }
+        state.controllerFeedback = "\(Copy.trial) \(slot)　" + Copy.pending
         Log.info("receiver slot=\(slot) received=1")
         drain()
         return true
     }
 
     private func drain() {
-        guard !pending, authorized, let action = queue.next(at: Pilot.now) else { return }
+        guard !pending, authorized else { return }
+        let next = queue.next(at: Pilot.now)
+        for slot in queue.expired {
+            Log.warn("receiver slot=\(slot) attempt=0 reason=expired")
+        }
+        guard let action = next else { return }
         let slot = action.slot
         let intent = action.intent
         let generation = epoch
@@ -127,11 +148,14 @@ final class ControllerReceiver {
             guard let self else { return }
             defer { pending = false; drain() }
             guard authorized, epoch == generation else { return }
-            Log.info("receiver slot=\(slot) action=\(intent) attempt=1")
             let ok: Bool
             let summary: String
             // 组合键的修饰键仍由 UU 传递。等它们自然松开，避免叠加在远端快捷键上。
-            guard await modifiersReleased(generation) else { return }
+            guard await modifiersReleased(generation), epoch == generation, authorized, action.fresh(at: Pilot.now) else {
+                Log.warn("receiver slot=\(slot) attempt=0 reason=cancelled")
+                return
+            }
+            Log.info("receiver slot=\(slot) action=\(intent) attempt=1")
             switch intent {
             case .previousSpace, .nextSpace:
                 ok = await switchSpace(previous: intent == .previousSpace, generation: generation)
@@ -148,7 +172,9 @@ final class ControllerReceiver {
                 summary = Copy.input + "　" + (source ?? "")
             }
             guard epoch == generation, authorized else { return }
-            state.controllerFeedback = "\(Copy.trial) \(slot)　" + (ok ? summary : Copy.pending)
+            if slot == queue.count {
+                state.controllerFeedback = "\(Copy.trial) \(slot)　" + (ok ? summary : Copy.pending)
+            }
             Log.info("receiver slot=\(slot) action=\(intent) observed=\(ok)")
         }
     }

@@ -56,6 +56,14 @@ try {
     $libraries = @($imports | ForEach-Object {
         if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
     } | Sort-Object -Unique)
+    $dependents = Invoke-Checked $dump @('/nologo','/dependents',$exe)
+    $direct = @($dependents | ForEach-Object {
+        if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
+    } | Sort-Object -Unique)
+    Write-Result ("imports=" + ($libraries -join ','))
+    Write-Result ("dependents=" + ($direct -join ','))
+    Write-Output ("imports=" + ($libraries -join ','))
+    if (!$direct.Count -or !$libraries.Count -or (Compare-Object $direct $libraries)) { throw 'Import lists disagree' }
     if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
     foreach ($dll in $libraries) {
         Write-Result "import=$dll"

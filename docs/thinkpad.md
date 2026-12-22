@@ -39,6 +39,6 @@ $tray.Id
 
 ## 复现构建
 
-仅构建机需要 Git、CMake 3.21 以上版本、Visual Studio 2022 的 MSVC x64 组件和 Windows SDK。同步任务分支 `codex/uuflow-g1-g5-20261220`，在指定提交的独立干净工作树中阅读仓库约定和[控制端说明](controller.md)。使用 PowerShell 运行 `./scripts/controller/windows.ps1 -ExpectedCommit $expected`。保留脚本输出的独立目录和诊断记录。无需更改系统执行策略。
+仅构建机需要 Git、CMake 3.21 以上版本、Visual Studio 2022 的 MSVC x64 组件和 Windows SDK。同步任务分支 `codex/uuflow-g1-g5-20261220`，在指定提交的独立干净工作树中阅读仓库约定和[控制端说明](controller.md)。在构建机的 PowerShell 中单独设置 `$expected` 为该提交的完整 40 位编号，然后运行 `./scripts/controller/windows.ps1 -ExpectedCommit $expected`。保留脚本输出的独立目录和诊断记录。无需更改系统执行策略。
 
 脚本运行路由、托盘回调、身份检查和隐藏窗口测试，核对 x64 架构、静态运行库及导入表。解压后只用系统路径再测一次。压缩包含程序、图标、项目许可证和 C++/WinRT 许可声明。旧 Swift 脚本 `windows-swift.ps1` 保留作迁移核对。

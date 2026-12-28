@@ -11,7 +11,6 @@ import SnugCore
 public final class WindowService: WindowControl {
     /// 每次重试之间等的时间、最多试几次：跨屏改大小时 App 会按它以为的那块屏夹紧尺寸，刚加的屏 App 也可能还没认到
     static let retryDelay: TimeInterval = 0.25
-    static let maxTries = 10
     /// kVK_ANSI_Equal、kVK_ANSI_Minus（不为两个常量引入 Carbon：它的 WindowKey 会和我们的重名）
     static let equalKey: CGKeyCode = 0x18
     static let minusKey: CGKeyCode = 0x1B
@@ -133,12 +132,22 @@ public final class WindowService: WindowControl {
 
     public func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async {
         await run {
-            for (window, saved) in snapshot where !except.contains(window) {
-                guard let element = AX.element(for: window), let now = AX.frame(element), !now.matches(saved) else { continue }
-                let got = Self.move(element, to: saved)
-                Log.info("系统挪了 pid \(window.pid) 的窗口 \(now.short)，已放回 \(saved.short)"
-                         + (got.map { $0.matches(saved) } == true ? "" : "（没对上，现在 \(got?.short ?? "?")）"))
-            }
+            var moved = 0, unmatched = 0
+            WindowRestore.run(snapshot, except: except, find: { key in
+                AX.element(for: key).map { (key, $0) }
+            }, frame: { pair in
+                guard AX.windowID(pair.1) == pair.0.id else { return nil }
+                return AX.frame(pair.1)
+            }, apply: { pair, target in
+                guard AX.windowID(pair.1) == pair.0.id else { return }
+                Self.applyFrame(pair.1, to: target)
+            }, wait: {
+                Thread.sleep(forTimeInterval: Self.retryDelay)
+            }, finish: { key, result in
+                moved += 1
+                if let saved = snapshot[key], result?.matches(saved) != true { unmatched += 1 }
+            })
+            if moved > 0 { Log.info("布局还原：尝试 \(moved) 个窗口，未对上 \(unmatched) 个") }
         }
     }
 
@@ -311,20 +320,21 @@ public final class WindowService: WindowControl {
         Thread.sleep(forTimeInterval: 0.5)
     }
 
-    /// 先改大小、再挪、再改大小，然后核对，对不上就重来。
-    /// 位置对了、连着两次尺寸都一样，就是 App 限定了最小尺寸（系统设置、Safari……），再试也一样，不空等
+    /// 跨屏前后的可用尺寸不同，先后各设置一次。
+    private static func applyFrame(_ element: AXUIElement, to target: CGRect) {
+        AX.setSize(element, target.size)
+        AX.setPosition(element, target.origin)
+        AX.setSize(element, target.size)
+    }
+
     private static func move(_ element: AXUIElement, to target: CGRect) -> CGRect? {
         var got: CGRect?
-        for _ in 0..<maxTries {
-            AX.setSize(element, target.size)
-            AX.setPosition(element, target.origin)
-            AX.setSize(element, target.size)
+        for _ in 0..<WindowRestore.maxTries {
+            applyFrame(element, to: target)
             Thread.sleep(forTimeInterval: retryDelay)
             let previous = got
             got = AX.frame(element)
-            guard let now = got, !now.matches(target) else { break }
-            let placed = abs(now.minX - target.minX) < 2 && abs(now.minY - target.minY) < 2
-            if let previous, now.matches(previous), placed { break }
+            guard let now = got, !WindowRestore.settled(now, after: previous, target: target) else { break }
         }
         return got
     }

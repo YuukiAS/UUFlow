@@ -258,10 +258,14 @@ final class AppController: Sendable {
         }
     }
 
-    /// 不等重连窗口，立即结束本次远程（菜单栏「立即结束本次远程」，issue #29）。
-    /// 只在重连等待期里有意义：不在这段时间里时 session.endNow() 什么都不做
     func returnToTouch(_ id: ScreenID) { desks.setDesktop(false, on: id) }
 
+    func showWindowPicker(_ id: ScreenID) {
+        desks.showList(on: id)
+        if state.desks.desks[id]?.desktop == true { returnToTouch(id) }
+    }
+
+    /// 不等重连窗口，立即结束本次远程（菜单栏「立即结束本次远程」，issue #29）。
     func endSessionNow() {
         guard let change = session.endNow() else { return }
         handle([change])

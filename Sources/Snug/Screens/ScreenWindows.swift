@@ -171,14 +171,13 @@ final class ScreenWindows {
         let width = layout.width
         if layout.scale != railScale {
             railScale = layout.scale
-            rail?.contentView = FirstMouseHostingView(rootView: WorkspaceNavigation(
-                screen: id, state: state, intents: intents, side: true, scale: layout.scale))
+            rail?.contentView = Self.railView(id: id, state: state, intents: intents, scale: layout.scale)
         }
         if width > 0 {
             rail?.setFrame(screen.visibleFrame.divided(atDistance: width, from: .minXEdge).slice, display: true)
         }
 
-        let showList = panel.listVisible || panel.placed == nil
+        let showList = panel.listVisible
         let watching = state.watching(id) || (panel.display == nil && state.screensInUse && state.streamedDisplay == display)
         if showList { list.orderFrontRegardless() } else { list.orderOut(nil) }
         // 手机离开了就关掉搜索、型号页，交还键盘：不然在主屏上打的字会进到看不见的输入框
@@ -204,7 +203,7 @@ final class ScreenWindows {
             catalog.release(id.rawValue)
         }
         let cropping = screenshot?.isCropping == true
-        if panel.placed != nil, !showList, !cropping {
+        if !showList, !cropping {
             if width > 0 {
                 homeBar.orderOut(nil)
                 rail?.orderFrontRegardless()
@@ -276,14 +275,22 @@ final class ScreenWindows {
         list = TouchPanel(content: FirstMouseHostingView(rootView: TouchHomeView(screen: self.id, state: state, catalog: catalog, pages: pages,
                                                                                  intents: intents).screenPanel(self.id, state: state)
             .workspaceScale { [state, screen = self.id] in state.desks.desks[screen]?.actualFit ?? state.screen(screen).map(ScreenPlan.fit(of:)) ?? .standard }))
-        rail = TouchPanel(content: FirstMouseHostingView(rootView: WorkspaceNavigation(
-            screen: self.id, state: state, intents: intents, side: true)))
+        rail = TouchPanel(content: Self.railView(id: self.id, state: state, intents: intents, scale: 1))
+        railScale = 1
         let bar = HomeBarView()
         bar.onActivate = { [weak self] in self?.intents.showList() }
         bar.onCapture = { [weak self] in self?.intents.takeScreenshot() }
         homeBar = TouchPanel(content: bar)
         bar.scale = Screens.screen(for: id).map { ScreenFit.scale(screen: $0.frame.size) } ?? 1
         bar.showsCamera = state.config.screenshot
+    }
+
+    static func railView(id: ScreenID, state: AppState, intents: any TouchIntents, scale: CGFloat) -> NSView {
+        let view = FirstMouseHostingView(rootView: WorkspaceNavigation(
+            screen: id, state: state, intents: intents, side: true, scale: scale))
+        // 面板宽度由当前显示器决定，不能让内容的理想宽度反过来缩小窗口。
+        view.sizingOptions = []
+        return view
     }
 
     private func tearDown(because reason: String, keepingMask: Bool = false) {

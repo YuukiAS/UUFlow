@@ -8,6 +8,156 @@ import Testing
 struct WorkspaceTests {
     let service = WindowInfo(key: WindowKey(pid: 10, id: 17), app: "Ghostty", bundleID: ghostty.bundleID, title: "Service")
 
+    @Test func externalFocusFollowsOnlyManagedWindowsOnThisDisplay() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        await rig.pull(ghostty)
+        rig.journal.clear()
+        rig.windows.front.withLock { $0 = finder.key }
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == finder)
+        rig.windows.setFrame(ghostty.key, ghosttyHome)
+        rig.windows.front.withLock { $0 = ghostty.key }
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.journal.all.isEmpty)
+    }
+
+    @Test func closingFrontFallsBackToRemainingManagedWindow() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        await rig.pull(ghostty)
+        rig.windows.vanish(ghostty.key)
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.set.state.desks[.phone]?.waitingForReplacement == false)
+        await rig.set.shutdown()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+    }
+
+    @Test func manualCycleOfTwoEditorsTwoTerminalsAndBrowser() async throws {
+        let rig = try Rig()
+        let editor = (1...2).map { i in
+            WindowInfo(key: WindowKey(pid: 32, id: UInt32(100 + i)), app: "文本编辑",
+                       bundleID: "com.apple.TextEdit", title: "窗口 \(i)")
+        }
+        let windows = editor + [ghostty, service, safari]
+        for window in editor + [service] {
+            rig.windows.add(window.key, frame: finderHome, info: window)
+        }
+        await rig.ready()
+        for window in windows { await rig.pull(window) }
+        let zoom = windows.map { rig.windows.window($0.key)?.zoom }
+        let initial = rig.set.state.desks[.phone]?.recent
+        rig.journal.clear()
+        for _ in 0..<3 {
+            for window in windows + windows.reversed() {
+                rig.windows.front.withLock { $0 = window.key }
+                rig.set.verifyPlacement()
+                await rig.set.idle()
+                #expect(rig.desk.state.placed?.window == window)
+                #expect(!rig.desk.state.listVisible)
+                #expect(rig.set.state.desks[.phone]?.recent == initial)
+            }
+        }
+        #expect(zoom == windows.map { rig.windows.window($0.key)?.zoom })
+        #expect(rig.journal.all.isEmpty)
+        await rig.set.shutdown()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(safari.key)?.fullScreen == true)
+        for w in editor + [service] { #expect(rig.windows.window(w.key)?.frame == finderHome) }
+    }
+
+    @Test func switchingOutsideTheRailNeverOpensHomeOverAnotherWindow() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.add(service.key, frame: phoneArea, info: service)
+        for _ in 0..<3 {
+            rig.windows.hide(ghostty.key)
+            for _ in 0..<2 {
+                rig.timeline.advance(2)
+                rig.set.verifyPlacement()
+                await rig.set.idle()
+                #expect(!rig.desk.state.listVisible)
+            }
+            rig.windows.unhide(ghostty.key)
+            rig.set.verifyPlacement()
+            await rig.set.idle()
+        }
+        rig.desk.showList()
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.desk.state.placed?.window == ghostty)
+    }
+
+    @Test func oneInvisibleFrameCannotOpenHome() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        rig.windows.hide(finder.key)
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(!rig.desk.state.listVisible)
+        rig.windows.unhide(finder.key)
+        rig.timeline.advance(2)
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(!rig.desk.state.listVisible)
+    }
+
+    @Test func closingPreviousWindowKeepsManuallySelectedApplication() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.setFrame(finder.key, phoneArea)
+        rig.windows.vanish(ghostty.key)
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed == nil)
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.set.state.desks[.phone]?.waitingForReplacement == false)
+        rig.desk.showList()
+        #expect(rig.desk.state.listVisible)
+    }
+
+    @Test func foldingDoesNotFocusMinimizedPreviousWindow() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.setFrame(finder.key, phoneArea)
+        await rig.windows.setMinimized(ghostty.key, true)
+        rig.journal.clear()
+        rig.set.foldNavigation(true, on: .phone)
+        await rig.set.idle()
+        #expect(rig.journal.all.isEmpty)
+        #expect(rig.windows.window(ghostty.key)?.minimized == true)
+        #expect(!rig.desk.state.listVisible)
+    }
+
+    @Test func explicitHomeSurvivesExternalCloseAndReplacement() async throws {
+        let rig = try Rig()
+        rig.set.setRemote(true)
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.desk.showList()
+        await rig.set.idle()
+        rig.windows.vanish(ghostty.key)
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        rig.windows.add(service.key, frame: phoneArea, info: service)
+        await rig.checkReturns()
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.set.state.desks[.phone]?.waitingForReplacement == false)
+    }
+
     @Test func emptyObservationKeepsApplication() async throws {
         let rig = try Rig()
         await rig.ready()

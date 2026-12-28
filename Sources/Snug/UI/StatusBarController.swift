@@ -51,19 +51,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.addItem(status())
-        if state.desks.desks.values.contains(where: { $0.desktop }) {
-            menu.addItem(action(WorkspaceText.touch, #selector(returnToTouch), symbol: "hand.tap"))
-        }
         // 断开了还在等重连的 15 秒里给个出口，不用干等（issue #29）
         if state.connection == .reconnecting { menu.addItem(action("立即结束本次远程", #selector(endSessionNow), symbol: "xmark.circle")) }
         if state.legacyAppRunning { menu.addItem(action("退出旧版 UU远程伴侣", #selector(quitLegacy), symbol: "xmark.circle")) }
         // 主屏常驻、本机看不到时，菜单栏是回到 Mac 前最好找的出口
         if state.config.mainScreen != nil { menu.addItem(action("取消设为主屏", #selector(cancelMain), symbol: "menubar.rectangle")) }
         menu.addItem(.separator())
-        let library = action("App 资源库", #selector(openLibrary), symbol: "square.grid.2x2")
-        // 电脑屏都不在时没有地方放
-        library.isEnabled = !state.libraryScreens.isEmpty
-        menu.addItem(library)
+        if let target = state.touchMenuTarget(on: clickedScreen?.displayID) {
+            let picker = action(WorkspaceText.chooseWindow, #selector(showPicker(_:)), symbol: "macwindow.on.rectangle")
+            picker.representedObject = target
+            menu.addItem(picker)
+            if target.desktop {
+                let back = action(WorkspaceText.touch, #selector(returnToTouch(_:)), symbol: "hand.tap")
+                back.representedObject = target
+                menu.addItem(back)
+            }
+        } else {
+            let library = action("App 资源库", #selector(openLibrary), symbol: "square.grid.2x2")
+            library.isEnabled = !state.libraryScreens.isEmpty
+            menu.addItem(library)
+        }
         menu.addItem(.separator())
         let settings = action("设置…", #selector(openSettings), key: ",", symbol: "gearshape")
         menu.addItem(settings)
@@ -89,8 +96,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return it
     }
 
-    @objc private func returnToTouch() {
-        if let id = state.desks.desks.first(where: { $0.value.desktop })?.key { intents.returnToTouch(id) }
+    private func currentScreen(for item: NSMenuItem) -> ScreenID? {
+        guard let target = item.representedObject as? AppState.TouchMenuTarget,
+              state.touchMenuTarget(on: clickedScreen?.displayID) == target else { return nil }
+        return target.screen
+    }
+    @objc private func showPicker(_ item: NSMenuItem) {
+        if let id = currentScreen(for: item) { intents.showWindowPicker(id) }
+    }
+    @objc private func returnToTouch(_ item: NSMenuItem) {
+        if let id = currentScreen(for: item) { intents.returnToTouch(id) }
     }
     @objc private func quitLegacy() { intents.quitLegacyApp() }
     @objc private func cancelMain() { intents.setMainScreen(nil) }
@@ -117,22 +132,27 @@ struct MenuStatusView: View {
     private var status: StatusToken { state.status }
 
     var body: some View {
-        HStack(spacing: MacTokens.Space.s) {
+        HStack(alignment: .top, spacing: MacTokens.Space.s) {
             Image(systemName: status.symbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: MacTokens.Size.iconTile, height: MacTokens.Size.iconTile)
                 .background(status.color.gradient, in: RoundedRectangle(cornerRadius: MacTokens.Radius.iconTile, style: .continuous))
-            VStack(alignment: .leading, spacing: MacTokens.Space.xxs) {
-                Text(text.headline).font(.system(size: MacTokens.Font.body.size, weight: .medium))
+            VStack(alignment: .leading, spacing: MacTokens.Space.xs) {
+                Text(text.headline).font(.system(size: MacTokens.Font.body.size, weight: .semibold))
                 if let detail = text.detail, !state.keyboard.active || state.watchedScreen == nil || state.gesturesFailed || !state.accessibilityTrusted { Text(detail).font(.callout) }
                 if state.keyboard.active {
-                    if let notice = state.keyboardNotice { Text(notice) }
-                    Text((state.keyboard.observed || state.keyboard.name == nil ? KeyboardText.controller : KeyboardText.last) + "　" +
-                         (state.keyboard.name ?? KeyboardText.unconfirmed))
-                    Text(KeyboardText.screen + "　" + state.currentScreenName)
-                    Text(KeyboardText.keyboard + "　" + state.keyboardPlan)
-                    Text(state.keyboardResult).font(.callout)
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                        row(state.keyboard.observed || state.keyboard.name == nil ? KeyboardText.controller : KeyboardText.last,
+                            state.keyboard.name ?? KeyboardText.unconfirmed)
+                        row(KeyboardText.screen, state.currentScreenName)
+                        row(KeyboardText.mode, state.keyboardPlan)
+                        if state.keyboardResult != KeyboardText.off {
+                            row("增强状态", state.keyboardResult)
+                        }
+                    }
+                    .font(.callout)
+                    if let notice = state.keyboardNotice { Text(notice).font(.callout).foregroundStyle(.secondary) }
                     if let feedback = state.controllerFeedback { Text(feedback).font(.callout) }
                 }
             }
@@ -143,5 +163,13 @@ struct MenuStatusView: View {
         .padding(.vertical, MacTokens.Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(.secondary).fixedSize()
+            Text(value).lineLimit(2).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

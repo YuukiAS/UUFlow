@@ -80,7 +80,9 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func markWelcomed() {}
     func quitLegacyApp() {}
     func endSessionNow() {}
+    var onPicker: ((ScreenID) -> Void)?
     func returnToTouch(_ id: ScreenID) {}
+    func showWindowPicker(_ id: ScreenID) { onPicker?(id) }
     func quit() {}
     func setScreenshot(_ on: Bool) {}
     func pull(_ window: WindowInfo) {}

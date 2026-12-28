@@ -86,6 +86,24 @@ final class AppState {
         config.screens.map(\.id).filter { id in desks.desks[id].map { $0.display != nil && !$0.behavior.touch } == true }
     }
 
+    struct TouchMenuTarget: Equatable {
+        let screen: ScreenID
+        let display: DisplayID
+        let revision: Int
+        let desktop: Bool
+    }
+
+    /// 打开菜单和点下菜单项之间可能发生换手，执行时必须再核对。
+    func touchMenuTarget(on display: DisplayID?) -> TouchMenuTarget? {
+        guard connection == .connected || previewing, !desks.suspended, !desks.clearing,
+              !quitting, screenshotOverlay?.isCropping != true else { return nil }
+        let clicked = display.flatMap { screenID(on: $0) }
+        guard let id = clicked ?? watchedScreen, let desk = desks.desks[id],
+              desk.behavior.touch, let current = desk.display, desk.work == nil,
+              streamedDisplay == nil || streamedDisplay == current else { return nil }
+        return TouchMenuTarget(screen: id, display: current, revision: workspaceRevision, desktop: desk.desktop)
+    }
+
     /// 只在值真的变了时才写，免得每拍都让界面重算
     func update<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<AppState, T>, _ value: T) {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
@@ -137,6 +155,7 @@ protocol AppIntents: AnyObject, Sendable {
     /// 不等重连窗口，立即结束本次远程（断开后的重连等待期里才有意义，issue #29）
     func endSessionNow()
     func returnToTouch(_ id: ScreenID)
+    func showWindowPicker(_ id: ScreenID)
     func quit()
     /// 指示条上的相机键（截图）
     func setScreenshot(_ on: Bool)

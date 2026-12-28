@@ -27,7 +27,7 @@ public final class Desk {
         public var waitingForReplacement = false
         /// 电脑屏上 Snug 挪过来、还记着原处的窗口：资源库里可以一键还原
         public var brought: Set<WindowKey> = []
-        /// 屏上露着 App 资源库。没放窗口时总是露着
+        /// 用户在屏上手动切到其他应用时，即使原窗口已关闭，也保留侧栏而不盖住新应用。
         public var listVisible = true
         /// 正在做的事，做完回到 nil
         public var work: Work?
@@ -170,9 +170,13 @@ public final class Desk {
     private var placement: Placement? {
         didSet {
             publishPlacement()
-            if placement?.window.key != oldValue?.window.key { state.closeButton = nil }
+            if placement?.window.key != oldValue?.window.key {
+                state.closeButton = nil
+                hiddenSince = nil
+            }
         }
     }
+    private var hiddenSince: TimeInterval?
     /// 发过几个号、排着没做的号、正在做的事（见 Ticket）
     private var issued = 0
     private var queued: [(ticket: Ticket, work: Work)] = []
@@ -257,7 +261,12 @@ public final class Desk {
     private func showWork() { state.work = running ?? queued.first?.work }
 
     func setNotice(_ notice: Notice?) { state.notice = notice }
-    func showListNow() { state.listVisible = true; replaced = nil; state.waitingForReplacement = false }
+    func showListNow() {
+        hiddenSince = nil
+        state.listVisible = true
+        replaced = nil
+        state.waitingForReplacement = false
+    }
 
     /// 屏幕模块里这块屏的状态变了。新屏从干净的提示开始：没屏时轮到的动作（比如盯着的退出排进队的放对话框）会留下提示
     func prepareSurface(_ display: DisplayID, fit: ScreenFit) {
@@ -527,14 +536,19 @@ public final class Desk {
 
     func navigation(folded: Bool, desktop: Bool) async {
         guard behavior.touch, !invalidated else { return }
+        hiddenSince = nil
         state.folded = folded
         state.desktop = desktop
         for key in parked.keys { parked[key]?.settled = nil }
         guard var current = placement else { return }
         current.settled = nil
         if !state.listVisible || desktop {
+            // 折叠或展开只改变可用区域，不能把手动切走的窗口重新激活。
+            guard await windows.isShown(current.window.key), wanted, !invalidated else {
+                placement = current
+                return
+            }
             if await fill(&current) == nil { state.notice = .windowUnresponsive(app: current.window.app) }
-            await windows.focus(current.window.key)
         }
         placement = current
     }
@@ -812,8 +826,7 @@ public final class Desk {
     var needsVerify: Bool { (placement != nil || !state.recent.isEmpty || !parked.isEmpty || !brought.isEmpty) && state.work == nil }
 
     /// 定期核对（DeskSet 排进队里调）：屏上的窗口被关掉了，就回到 App 资源库。只认窗口服务器的结论：App 一时没响应不算关了。
-    /// 窗口还在却不在屏上（被最小化、App 被隐藏、关成了隐藏），屏上只剩空桌面：也回到列表，
-    /// 但它照旧算放着、还原记录留着，可以返回它、还原或换一个
+    /// 切应用时原窗口会短暂消失。只有持续空屏才回到列表，保留原窗口的还原记录。
     /// 窗口服务一次空读不足以销账。复查期间允许新的用户意图取消本轮操作。
     private func stillExists(_ key: WindowKey) async -> Bool {
         if await windows.exists(key) { return true }
@@ -836,23 +849,39 @@ public final class Desk {
         }
         guard let p = placement else { return }
         guard await stillExists(p.window.key) else {
+            var anotherApp = false
+            if let bounds = screens.bounds(id) {
+                let visible = await windows.windows(in: bounds)
+                anotherApp = visible.keys.contains { key in
+                    key.pid != p.window.key.pid || p.known.contains(key) || parked[key] != nil
+                }
+            }
             guard wanted, !invalidated, state.work == nil else { return }
-            Log.info("屏上的 \(p.window.label) 在 UUFlow 之外关了，回到 App 资源库")
-            state.waitingForReplacement = true
-            replaced = (p.window.key.pid, p.known.union(ownedKeys).union(state.recent.map(\.key)), timeline.now + Self.replaceWait)
+            let keepVisible = !state.listVisible && anotherApp
+            let follow = !state.listVisible && !state.desktop && !anotherApp
+            if follow {
+                state.waitingForReplacement = true
+                replaced = (p.window.key.pid, p.known.union(ownedKeys).union(state.recent.map(\.key)), timeline.now + Self.replaceWait)
+            }
             handOver(p.window.key)
-            await leaveBehind(p.record, current: true)
+            if keepVisible { state.listVisible = false }
+            await leaveBehind(p.record, current: follow)
+            if keepVisible { return }
             await followReplacement()
             await matchWidth()
             return
         }
-        if !state.listVisible, await !windows.isShown(p.window.key) {
-            await Task.yield()
-            guard await !windows.isShown(p.window.key), wanted, !invalidated, state.work == nil else { return }
-            Log.info("屏上的 \(p.window.label) 不在屏上了（最小化、隐藏或关成了隐藏），回到 App 资源库")
-            state.listVisible = true
-            await matchWidth()
+        guard !state.listVisible, !state.desktop, await !windows.isShown(p.window.key),
+              let bounds = screens.bounds(id), await windows.windows(in: bounds).isEmpty,
+              wanted, !invalidated, state.work == nil, !state.listVisible else {
+            hiddenSince = nil
+            return
         }
+        // 用不同巡检轮次确认，避免在同一帧连读两次，把切换动画当成空桌面。
+        guard let since = hiddenSince else { hiddenSince = timeline.now; return }
+        guard timeline.now - since >= 1 else { return }
+        showListNow()
+        await matchWidth()
     }
 
     /// 设主屏、取消主屏时系统在原主屏和新主屏之间整体互换窗口（V11）：这块屏留着，Snug 放上来、挪过来的窗口却被换去了别的屏，

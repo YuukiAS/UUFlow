@@ -5,6 +5,7 @@ enum WorkspaceText {
     static let confirming = "正在确认控制端"
     static let search = "搜索 App"
     static let home = "首页"
+    static let chooseWindow = "选择窗口"
     static let recent = "最近"
     static let collapse = "收起侧栏"
     static let expand = "展开侧栏"
@@ -50,18 +51,48 @@ struct WorkspaceNavigation: View {
     var body: some View {
         Group {
             if side {
-                ScrollView {
-                    if let notice = panel.notice {
-                        Text(notice.text.headline).font(.caption).fixedSize(horizontal: false, vertical: true)
+                GeometryReader { geometry in
+                    let gap = 4 * scale
+                    let width = max(0, geometry.size.width - 2 * gap)
+                    let columns = !folded && width >= 2 * 56 * scale + gap ? 2 : 1
+                    let cell = max(0, (width - gap * CGFloat(columns - 1)) / CGFloat(columns))
+                    VStack(spacing: gap) {
+                        // 入口独占一行并固定在滚动区外。收起后也要能直接选窗口。
+                        tile(WorkspaceText.chooseWindow, "house", primary: true) { intents.showList() }
+                        Divider()
+                        ScrollView {
+                            VStack(spacing: gap) {
+                                if let notice = panel.notice {
+                                    Text(notice.text.headline).font(.caption).fixedSize(horizontal: false, vertical: true)
+                                }
+                                if !folded {
+                                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(cell), spacing: gap),
+                                                             count: columns), spacing: gap) {
+                                        recentWindows
+                                    }
+                                }
+                                if state.config.screenshot {
+                                    tile(WorkspaceText.camera, "camera.viewfinder") { intents.takeScreenshot() }
+                                }
+                            }
+                            .frame(width: width)
+                        }
+                        Divider()
+                        tile(folded ? WorkspaceText.expand : WorkspaceText.collapse,
+                             folded ? "sidebar.left" : "arrow.left.to.line") { intents.fold(!folded) }
                     }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: folded ? 1 : 2), spacing: 4) {
-                        items
-                    }
-                    .padding(5)
+                    .frame(width: width)
+                    .padding(gap)
                 }
             } else {
                 ScrollView(.horizontal) {
-                    HStack(spacing: 6) { items }.padding(.horizontal, 8)
+                    HStack(spacing: 6) {
+                        tile(WorkspaceText.home, "house", chosen: home) { intents.showList() }
+                        recentWindows
+                        if !home && state.config.screenshot {
+                            tile(WorkspaceText.camera, "camera.viewfinder") { intents.takeScreenshot() }
+                        }
+                    }.padding(.horizontal, 8)
                 }
             }
         }
@@ -70,41 +101,32 @@ struct WorkspaceNavigation: View {
         .disabled(panel.work != nil)
     }
 
-    @ViewBuilder private var items: some View {
-        tile(WorkspaceText.home, "house", chosen: home) { intents.showList() }
-        if !folded {
-            ForEach(visible, id: \.key) { window in
-                let same = visible.filter { $0.key.pid == window.key.pid }
-                let index = same.firstIndex { $0.key == window.key } ?? 0
-                let label = same.count == 1 ? window.app : window.app + " " + String(index + 1)
-                tile(label, "macwindow", chosen: !home && window.key == panel.placed?.window.key) {
-                    intents.pull(window)
-                }
-                .accessibilityHint(window.displayTitle)
-                .help(window.displayTitle)
+    private var recentWindows: some View {
+        ForEach(visible, id: \.key) { window in
+            let same = visible.filter { $0.key.pid == window.key.pid }
+            let index = same.firstIndex { $0.key == window.key } ?? 0
+            let label = same.count == 1 ? window.app : window.app + " " + String(index + 1)
+            tile(label, "macwindow", chosen: !home && window.key == panel.placed?.window.key) {
+                intents.pull(window)
             }
-        }
-        if side {
-            tile(folded ? WorkspaceText.expand : WorkspaceText.collapse,
-                 folded ? "sidebar.left" : "arrow.left.to.line") { intents.fold(!folded) }
-        }
-        if !home && state.config.screenshot {
-            tile(WorkspaceText.camera, "camera.viewfinder") { intents.takeScreenshot() }
+            .accessibilityHint(window.displayTitle)
+            .help(window.displayTitle)
         }
     }
 
-    private func tile(_ label: String, _ symbol: String, chosen: Bool = false,
+    private func tile(_ label: String, _ symbol: String, chosen: Bool = false, primary: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             let layout = side ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 6))
             layout {
                 Image(systemName: chosen ? "checkmark" : symbol).font(.system(size: 17 * scale, weight: .medium))
-                Text(label).font(.system(size: (side ? 12 : 14) * scale, weight: chosen ? .semibold : .medium))
+                Text(label).font(.system(size: (side && !primary ? 12 : 14) * scale, weight: chosen || primary ? .semibold : .medium))
                     .lineLimit(1).minimumScaleFactor(0.85)
             }
             .padding(.horizontal, side ? 1 : 10)
-            .frame(minWidth: 48 * scale, maxWidth: side ? .infinity : nil, minHeight: (side ? 54 : 48) * scale)
-            .background(chosen ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+            .frame(minWidth: side ? 0 : 48 * scale, maxWidth: side ? .infinity : nil, minHeight: (side ? 54 : 48) * scale)
+            .foregroundStyle(primary ? Color.accentColor : Color.primary)
+            .background(chosen || primary ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())

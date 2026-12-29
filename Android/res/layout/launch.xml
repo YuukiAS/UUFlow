@@ -1,0 +1,26 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true" android:id="@+id/root">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="24dp" android:gravity="center_vertical">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/goal" android:textSize="26sp" android:textStyle="bold"
+            android:textColor="?android:attr/textColorPrimary" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/fallback" android:textSize="17sp" android:layout_marginTop="16dp"
+            android:lineSpacingExtra="4dp" android:textColor="?android:attr/textColorPrimary" />
+        <TextView android:id="@+id/state" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="16sp" android:layout_marginTop="24dp"
+            android:textColor="?android:attr/textColorPrimary" android:accessibilityLiveRegion="polite" />
+        <Button android:id="@+id/connect" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/connect" android:minHeight="56dp" android:layout_marginTop="12dp" />
+        <Button android:id="@+id/bind" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/bind" android:minHeight="56dp" />
+        <Button android:id="@+id/forget" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/forget" android:minHeight="56dp" />
+        <Button android:id="@+id/retry" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/retry" android:minHeight="56dp" />
+        <Button android:id="@+id/back" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/back" android:minHeight="56dp" />
+    </LinearLayout>
+</ScrollView>

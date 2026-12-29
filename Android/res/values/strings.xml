@@ -1,0 +1,20 @@
+<resources>
+    <string name="title">UUFlow 直连</string>
+    <string name="goal">连接电脑后打开 Gemini</string>
+    <string name="fallback">暂时无法自动打开 Gemini 或确认竖屏触点。请在 UU 远程里核对目标 Mac，转为横屏，再从「选择窗口」打开 Gemini。</string>
+    <string name="guide">请在 UU 远程里选择要连接的 Mac。</string>
+    <string name="bind">选择电脑</string>
+    <string name="waiting">请在 UU 远程里完成绑定。</string>
+    <string name="bound">已绑定一台电脑。</string>
+    <string name="connect">请求全屏连接</string>
+    <string name="requested">已向 UU 远程发起连接。请在远程画面中核对电脑。</string>
+    <string name="unavailable">无法打开 UU 远程。请确认已安装 4.42.0 或更高版本。</string>
+    <string name="expired">无法确认本次绑定。请重新选择电脑。</string>
+    <string name="cancelled">已取消本次绑定。</string>
+    <string name="failed">未能绑定电脑。请在 UU 远程里检查登录和设备状态后重试。</string>
+    <string name="storage">无法确认本机绑定。请检查存储空间后重试。</string>
+    <string name="forget">移除此入口的绑定</string>
+    <string name="retry">重新读取绑定</string>
+    <string name="damaged">本机绑定记录已损坏。移除后可以重新选择电脑。</string>
+    <string name="back">返回</string>
+</resources>

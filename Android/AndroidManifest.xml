@@ -1,0 +1,26 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.uuflow.direct" android:versionCode="1" android:versionName="0.1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="uuremote" />
+        </intent>
+    </queries>
+    <application android:label="@string/title" android:allowBackup="false" android:icon="@drawable/uuflow"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".LaunchActivity" android:exported="true"
+            android:launchMode="singleTask" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="uuflowdirect" android:host="binding" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

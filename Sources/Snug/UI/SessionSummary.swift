@@ -52,8 +52,8 @@ struct SessionSummary: View {
                 column(state.keyboard.name ?? KeyboardText.unconfirmed,
                        state.keyboard.name == nil ? KeyboardText.controller : state.keyboard.observed ? KeyboardText.current : KeyboardText.last)
                 Divider()
-                column(state.currentScreenName, KeyboardText.screen)
-                column(KeyboardText.keyboard, state.keyboardPlan)
+                column(state.currentScreenName, state.currentScreenMode)
+                column(KeyboardText.plan, state.keyboardPlan)
             }
             .fixedSize(horizontal: false, vertical: true)
             if state.accessibilityTrusted, state.watchedScreen == nil || state.gesturesFailed,
@@ -68,10 +68,12 @@ struct SessionSummary: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(!state.keyboard.active)
             .controlSize(textSize.isAccessibilitySize ? .large : .regular)
             .frame(minHeight: 26)
             if state.keyboard.unknown { Text(KeyboardText.choose) }
-            Text(KeyboardText.duration).font(textSize.isAccessibilitySize ? .title3 : .callout).foregroundStyle(.primary)
+            Text(state.selectionHint)
+                .font(textSize.isAccessibilitySize ? .title3 : .callout).foregroundStyle(.primary)
         }
         .padding(.vertical, 4)
     }

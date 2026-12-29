@@ -114,6 +114,16 @@ enum RenderSamples {
                 connected(s)
                 s.keyboardService = .releasing
             },
+            page("settings-keyboard-paused", dark: true) { s in
+                connected(s)
+                s.keyboard.suspend()
+                s.keyboardLink = .automatic
+                s.keyboardService = .releasing
+            },
+            page("settings-touch-desktop") { s in
+                connected(s)
+                s.desks.desks[.phone]?.desktop = true
+            },
             page("settings-keyboard-legacy") { $0.keyboardLink = .legacy },
             page("settings-keyboard-wait", dark: true) { $0.policyPending = true },
             page("settings-keyboard-held") { s in

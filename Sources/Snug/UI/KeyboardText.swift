@@ -16,6 +16,14 @@ enum KeyboardText {
     static let last = "上次确认"
     static let unconfirmed = "待确认"
     static let screen = "当前屏幕"
+    static let touchScreen = "触屏工作区"
+    static let desktop = "普通桌面"
+    static let paused = "本次选档已暂停"
+    static let pauseHint = "连接恢复并确认后，可重新选择键盘模式。"
+    static let releaseHint = "请先松开按键，待连接确认后再选档。"
+    static let plan = "键盘计划"
+    static let planOnly = "仅记录本次选择。键盘助手接入后才能执行。"
+    static let pendingPlan = "已选模式仅对本次有效，实际键位尚未确认。"
     static let bypass = "屏幕旁路"
     static let keyboard = "键盘"
     static let session = "本次键盘"
@@ -59,7 +67,20 @@ enum KeyboardText {
 }
 
 extension AppState {
+    var selectionHint: String {
+        if !keyboard.active {
+            return keyboardService == .releasing || keyboardService == .releaseUnknown
+                ? KeyboardText.releaseHint : KeyboardText.pauseHint
+        }
+        switch keyboardService {
+        case .missing, .disconnected: return KeyboardText.planOnly
+        case .unavailable: return KeyboardText.pendingPlan
+        case .applied, .releasing, .releaseUnknown: return KeyboardText.duration
+        }
+    }
+
     var keyboardPlan: String {
+        if !keyboard.active && connection != .idle { return KeyboardText.paused }
         if keyboard.unknown { return KeyboardText.off }
         let source = keyboard.selection != nil ? KeyboardText.manual : keyboard.held ? KeyboardText.held : KeyboardText.automatic
         return source + " " + KeyboardText.label(keyboard.mode)
@@ -86,5 +107,10 @@ extension AppState {
         if let watchedScreen, let screen = screen(watchedScreen) { return screen.name }
         if streamedDisplay != nil { return KeyboardText.bypass }
         return KeyboardText.unconfirmed
+    }
+
+    var currentScreenMode: String {
+        guard let watchedScreen, let desk = desks.desks[watchedScreen] else { return KeyboardText.screen }
+        return desk.behavior.touch && !desk.desktop ? KeyboardText.touchScreen : KeyboardText.desktop
     }
 }

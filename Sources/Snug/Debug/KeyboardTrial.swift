@@ -68,6 +68,9 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
             window.delegate = trial
             window.contentView = host
             if check {
+                guard trial.state.selectionHint == KeyboardText.planOnly else { return 5 }
+                trial.state.keyboardService = .unavailable
+                guard trial.state.selectionHint == KeyboardText.pendingPlan else { return 6 }
                 trial.intents.setKeyboardLink(true)
                 for mode: KeyboardMode? in [.windows, .mac, .off, nil] {
                     trial.intents.selectKeyboard(mode)
@@ -76,9 +79,22 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
                     guard trial.state.keyboard.selection == mode, trial.state.keyboardService == .applied,
                           record?["effective_mode"] as? String == (mode ?? .windows).rawValue else { return 1 }
                 }
+                trial.state.keyboard.suspend()
+                trial.intents.selectKeyboard(.windows)
+                host.layoutSubtreeIfNeeded()
+                guard !trial.state.keyboard.active, trial.state.keyboard.selection == nil,
+                      trial.state.keyboardPlan == KeyboardText.paused, trial.state.selectionHint == KeyboardText.pauseHint else { return 2 }
+                trial.state.keyboardService = .releasing
+                guard trial.state.selectionHint == KeyboardText.releaseHint else { return 7 }
+                trial.state.keyboard.observe(active: true, names: [], bindings: [])
+                trial.intents.selectKeyboard(.mac)
+                guard trial.state.keyboard.selection == .mac else { return 3 }
+                trial.state.keyboard.observe(active: true, names: [device], platform: .windows, bindings: [])
+                trial.state.keyboard.observe(active: true, names: ["另一台电脑"], platform: .windows, bindings: [])
+                guard trial.state.keyboard.selection == nil, trial.state.keyboard.mode == .windows else { return 4 }
                 trial.intents.setKeyboardLink(false)
                 guard trial.state.helperClosed, trial.state.keyboardService == .disconnected else { return 1 }
-                print("trial: isolated window, 4 selections, enable/disable passed")
+                print("trial: isolated window, 4 selections, pause, manual resume, handover, enable/disable passed")
             } else {
                 window.center()
                 window.makeKeyAndOrderFront(nil)

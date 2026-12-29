@@ -145,8 +145,8 @@ struct MenuStatusView: View {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                         row(state.keyboard.observed || state.keyboard.name == nil ? KeyboardText.controller : KeyboardText.last,
                             state.keyboard.name ?? KeyboardText.unconfirmed)
-                        row(KeyboardText.screen, state.currentScreenName)
-                        row(KeyboardText.mode, state.keyboardPlan)
+                        row(state.currentScreenMode, state.currentScreenName)
+                        row(KeyboardText.plan, state.keyboardPlan)
                         if state.keyboardResult != KeyboardText.off {
                             row("增强状态", state.keyboardResult)
                         }

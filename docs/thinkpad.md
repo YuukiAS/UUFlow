@@ -2,7 +2,7 @@
 
 ## 独立隔离版
 
-只想体验托盘时，使用单独交付的 `UUFlowTrial-win-x64.zip`。Windows 构建会将它放入 `Windows-evidence`。本机交叉构建的版本另标为 `UUFlowTrial-cross-x64.zip`，没有 Windows 原生自测记录。先核对交接中的 SHA-256，解压到空目录，保留同目录的图标和许可。运行下列 PowerShell 命令，遇到系统拦截就停止，不要关闭安全防护。
+只想体验托盘时，使用单独交付的 `UUFlowTrial-win-x64.zip`。Windows 构建会将它放入 `Windows-evidence`。本机交叉构建的版本另标为 `UUFlowTrial-cross-x64.zip`，没有 Windows 原生自测记录。先核对交接中的 SHA-256，解压到空目录，保留同目录的图标和许可。在含有 `UUFlowTrial` 子目录的解压目录打开 PowerShell，运行下列命令。遇到系统拦截就停止，不要关闭安全防护。
 
 ```powershell
 $exe = Resolve-Path .\UUFlowTrial\UUFlowTrial.exe

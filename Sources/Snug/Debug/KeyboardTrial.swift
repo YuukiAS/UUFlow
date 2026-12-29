@@ -73,6 +73,20 @@ struct KeyboardTrialView: View {
     let demo: TrialConnection
     let send: (TrialConnection.Event) -> Void
 
+    var connectedHint: String? {
+        // 即使副屏也在变化，先给出待完成的松键操作，避免把停止订阅当成交接完成。
+        if demo.held && state.awaitingRelease {
+            return state.keyboardLink == .manual
+                ? "模拟组合键仍按住。请点「模拟松键」完成交接。"
+                : "请点「模拟松键」完成换档。"
+        }
+        if !demo.secondary {
+            return demo.held ? "副屏已关闭。主屏仍在传输，模拟组合键仍按住。" : "副屏已关闭，主屏仍在传输。"
+        }
+        if demo.held { return "模拟组合键已按住。现在可以关闭副屏或断开连接。" }
+        return demo.reconnected ? "已重新连接，主屏和副屏都在传输。" : nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(KeyboardTrial.trialNotice).fixedSize(horizontal: false, vertical: true)
@@ -92,13 +106,7 @@ struct KeyboardTrialView: View {
             }
             Divider()
             if demo.connected {
-                if !demo.secondary {
-                    Text(demo.held ? "副屏已关闭。主屏仍在传输，模拟组合键仍按住。" : "副屏已关闭，主屏仍在传输。").font(.callout)
-                } else if demo.held {
-                    Text("模拟组合键已按住。现在可以关闭副屏或断开连接。").font(.callout)
-                } else if demo.reconnected {
-                    Text("已重新连接，主屏和副屏都在传输。").font(.callout)
-                }
+                if let connectedHint { Text(connectedHint).font(.callout) }
                 SessionSummary(state: state, intents: intents)
             } else {
                 Text("已断开连接").font(.headline)
@@ -236,7 +244,8 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
                 print("trial: partial stop kept request, disconnect waited, release, reconnect and handover passed")
                 guard click("模拟按住组合键") else { return 10 }
                 trial.intents.selectKeyboard(.off)
-                guard trial.state.keyboardService == .releasing else { return 11 }
+                guard trial.state.keyboardService == .releasing,
+                      host.rootView.connectedHint == "请点「模拟松键」完成换档。" else { return 11 }
                 trial.intents.selectKeyboard(.windows)
                 guard trial.state.keyboardService == .releasing, click("模拟松键"),
                       trial.state.keyboardService == .applied else { return 12 }
@@ -255,13 +264,20 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
                 guard trial.state.keyboard.selection == nil, trial.state.keyboard.mode == .windows else { return 4 }
                 guard click("模拟按住组合键"), click(KeyboardText.stop),
                       trial.state.keyboardService == .releasing, trial.state.policy.action == nil else { return 13 }
+                let stopHint = "模拟组合键仍按住。请点「模拟松键」完成交接。"
+                guard host.rootView.connectedHint == stopHint else {
+                    print("trial: unexpected stop hint", host.rootView.connectedHint ?? "nil")
+                    return 15
+                }
                 let limit = Date().addingTimeInterval(8)
                 while trial.state.keyboardService == .releasing, Date() < limit {
                     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
                 }
                 guard trial.state.keyboardService == .releaseUnknown, !trial.state.helperClosed,
-                      trial.state.keyboardResult == "模拟松键未确认",
+                      trial.state.keyboardResult == "模拟松键未确认", host.rootView.connectedHint == stopHint,
+                      click("关闭副屏"), host.rootView.connectedHint == stopHint,
                       click("模拟松键"), trial.state.helperClosed, trial.state.keyboardService == .disconnected,
+                      host.rootView.connectedHint == "副屏已关闭，主屏仍在传输。",
                       click(KeyboardText.enable), click(KeyboardText.stop), trial.state.helperClosed else { return 14 }
                 print("trial: stop while held, 6s unconfirmed, release, conditional re-enable passed")
                 print("trial: isolated window, 4 selections, pause, manual resume, handover, enable/disable passed")

@@ -6,36 +6,77 @@ import SnugCore
 
 @MainActor
 public final class DisplayArrangementService: DisplayArrangement {
-    public init() {}
-
-    public func origins() -> [DisplayID: CGPoint] { Self.origins() }
-
-    public func makeMain(_ id: DisplayID) async -> Bool {
-        let error = await Task.detached {
-            let now = Self.origins()
-            guard let shift = now[id] else { return CGError.illegalArgument }
-            return Self.configure(now.mapValues { CGPoint(x: $0.x - shift.x, y: $0.y - shift.y) })
-        }.value
-        if error != .success { Log.error("设主屏 #\(id)：CGError=\(error.rawValue)") }
-        return error == .success
+    private let rules: [RemoteDisplayRule]
+    private struct Screen: Equatable, Sendable {
+        var bounds: CGRect
+        let hardware: OtherDisplay.Hardware
     }
+    private var expected: [DisplayID: Screen]?
 
-    public func restore(_ saved: [DisplayID: CGPoint]) async -> Bool {
-        let error = await Task.detached {
-            let online = Self.origins()
-            return Self.configure(saved.filter { online[$0.key] != nil })
-        }.value
-        if error != .success { Log.error("摆回排布：CGError=\(error.rawValue)") }
-        return error == .success
-    }
+    public init(excluding rules: [RemoteDisplayRule]) { self.rules = rules }
 
-    /// 每块在线屏此刻的原点（全局坐标，左上原点）。不含镜像组里的从属屏（见 Screens.standalone）：设主屏、摆回时
-    /// 设了它的原点会把它踢出镜像组；它和主控屏原点相同，留着还会让「原点在 (0, 0) 的那块」认成它
-    nonisolated static func origins() -> [DisplayID: CGPoint] {
+    public func origins() -> [DisplayID: CGPoint] {
         Dictionary(uniqueKeysWithValues: (Screens.standalone() ?? []).map { ($0, CGDisplayBounds($0).origin) })
     }
 
-    private nonisolated static func configure(_ targets: [DisplayID: CGPoint]) -> CGError {
+    public var matchesClaim: Bool {
+        guard let expected else { return false }
+        return Self.snapshot(rules) == expected
+    }
+
+    public func remoteDisplayCount() -> Int? {
+        guard let ids = Screens.online() else { return nil }
+        return ids.filter { id in
+            let h = OtherDisplay.Hardware.current(id)
+            return rules.contains { $0.matches(vendor: h.vendor, product: h.product, name: Screens.name(of: id)) }
+        }.count
+    }
+
+    public func makeMain(_ id: DisplayID) async -> Bool {
+        guard remoteDisplayCount() == 0, let now = Self.snapshot(rules), let shift = now[id]?.bounds.origin else { return false }
+        let targets = now.mapValues { $0.bounds.offsetBy(dx: -shift.x, dy: -shift.y).origin }
+        guard await apply(targets, to: now) else { return false }
+        expected = now.mapValues { screen in
+            var translated = screen
+            translated.bounds = screen.bounds.offsetBy(dx: -shift.x, dy: -shift.y)
+            return translated
+        }
+        return true
+    }
+
+    public func restore(_ saved: [DisplayID: CGPoint]) async -> Bool {
+        guard let expected, remoteDisplayCount() == 0, await apply(saved, to: expected) else { return false }
+        self.expected = nil
+        return true
+    }
+
+    // 不应用旧屏号的交集。加入、换号、镜像和用户手动移动后，保留系统的新排布。
+    private func apply(_ targets: [DisplayID: CGPoint], to layout: [DisplayID: Screen]) async -> Bool {
+        guard Set(targets.keys) == Set(layout.keys), targets.values.filter({ $0 == .zero }).count == 1 else { return false }
+        let error = await Task.detached { [rules] in
+            Self.configure(targets, expected: layout, rules: rules)
+        }.value
+        if error != .success { Log.error("保留系统屏幕排布，CGError=\(error.rawValue)") }
+        return error == .success
+    }
+
+    private nonisolated static func snapshot(_ rules: [RemoteDisplayRule]) -> [DisplayID: Screen]? {
+        guard let ids = Screens.online(), !ids.isEmpty else { return nil }
+        var result: [DisplayID: Screen] = [:]
+        for id in ids {
+            let h = OtherDisplay.Hardware.current(id)
+            let bounds = CGDisplayBounds(id)
+            guard h.vendor != 0, h.product != 0, CGDisplayIsInMirrorSet(id) == 0,
+                  CGDisplayIsActive(id) != 0, !bounds.isEmpty, result[id] == nil,
+                  !rules.contains(where: { $0.matches(vendor: h.vendor, product: h.product) }) else { return nil }
+            result[id] = Screen(bounds: bounds, hardware: h)
+        }
+        return result
+    }
+
+    private nonisolated static func configure(_ targets: [DisplayID: CGPoint], expected: [DisplayID: Screen],
+                                              rules: [RemoteDisplayRule]) -> CGError {
+        guard snapshot(rules) == expected else { return .illegalArgument }
         var config: CGDisplayConfigRef?
         let begin = CGBeginDisplayConfiguration(&config)
         guard begin == .success else { return begin }
@@ -45,6 +86,10 @@ public final class DisplayArrangementService: DisplayArrangement {
                 CGCancelDisplayConfiguration(config)
                 return staged
             }
+        }
+        guard snapshot(rules) == expected else {
+            CGCancelDisplayConfiguration(config)
+            return .illegalArgument
         }
         let done = CGCompleteDisplayConfiguration(config, .forSession)
         if done != .success { CGCancelDisplayConfiguration(config) }

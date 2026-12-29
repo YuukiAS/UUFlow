@@ -86,6 +86,16 @@ struct ControllerTableTests {
         #expect(!ControllerTable.shouldRevealLocalPage(windows: []))
     }
 
+    @Test func conflictingCardsAreNotPresenceEvidence() {
+        let active = Self.window(sidebar: [Self.sidebarCard], main: [])
+        let empty = Self.window(sidebar: [Self.text("本机被控中"), Self.text("当前有 0 台设备正在控制此电脑")], main: [])
+        #expect(!ControllerTable.localCardActive([active, empty]))
+        #expect(!ControllerTable.localCardActive([active, active]))
+        var conflicting = Self.sidebarCard
+        conflicting.children.insert(Self.text("当前有 0 台设备正在控制此电脑"), at: 3)
+        #expect(!ControllerTable.localCardActive([conflicting]))
+    }
+
     @Test func neverClickEmptyTableOrUnconfirmedHeading() {
         for tree in [
             Self.window(sidebar: [Self.sidebarCard], main: [], overlay: Self.localPage()),

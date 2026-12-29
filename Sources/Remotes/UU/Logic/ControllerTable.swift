@@ -97,15 +97,23 @@ package enum ControllerTable: Equatable, Sendable, CustomStringConvertible {
 
     /// 只认本机侧栏内紧挨标题的正数提示。它只能证明连接在场，不能代替控制端名称或平台。
     package static func localCardActive(_ windows: [UUElement]) -> Bool {
-        func matches(_ node: UUElement) -> Bool {
+        var headings = 0
+        var confirmed = false
+        func inspect(_ node: UUElement) {
             let children = node.children
+            headings += children.filter { $0.kind == .text(pageTitle) }.count
             if let i = children.firstIndex(where: { $0.kind == .text(pageTitle) }), i + 1 < children.count,
                case .text(let status) = children[i+1].kind, status == "当前有 1 台设备正在控制此电脑",
+               children.filter({ child in
+                   guard case .text(let value) = child.kind else { return false }
+                   return value.hasPrefix("当前有") && value.hasSuffix("台设备正在控制此电脑")
+               }).count == 1,
                let devices = children.lastIndex(where: { $0.kind == .text("我的设备") }), devices > i+1,
-               children.dropFirst(devices+1).contains(where: { $0.kind == .text("全部设备") }) { return true }
-            return children.contains(where: matches)
+               children.dropFirst(devices+1).contains(where: { $0.kind == .text("全部设备") }) { confirmed = true }
+            children.forEach(inspect)
         }
-        return windows.flatMap(localTables).isEmpty && windows.contains(where: matches)
+        windows.forEach(inspect)
+        return headings == 1 && confirmed && windows.flatMap(localTables).isEmpty
     }
 
     /// 和「本机被控中」标题直接挂在同一个元素下的表格

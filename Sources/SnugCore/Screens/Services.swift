@@ -144,8 +144,12 @@ public enum ScreenError: Error, CustomStringConvertible {
 public protocol DisplayArrangement: AnyObject {
     /// 每块在线屏此刻的原点（全局坐标，左上原点）
     func origins() -> [DisplayID: CGPoint]
+    /// 不依赖模式枚举。远控创建的屏由远控自己管理。
+    func remoteDisplayCount() -> Int?
+    /// 坐标相同也须核实物理身份与尺寸。
+    var matchesClaim: Bool { get }
     /// 把这块屏设成主屏：挪到原点，别的屏跟着平移，相对位置不变
     func makeMain(_ id: DisplayID) async -> Bool
-    /// 按记下的原点摆回去；记下之后才出现、或已经不在的屏不动
+    /// 仅在屏幕身份和布局仍与设主屏后相符时恢复整组原点
     func restore(_ origins: [DisplayID: CGPoint]) async -> Bool
 }

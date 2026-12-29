@@ -72,7 +72,7 @@ final class AppController: Sendable {
         let windows = WindowService()
         let apps = AppService()
         desks = DeskSet(displays: VirtualDisplayService(helper: helper, excluding: Remotes.displayRules), windows: windows, apps: apps,
-                        arrangement: DisplayArrangementService(), paths: paths, defaultZoom: store.config.zoomSteps)
+                        arrangement: DisplayArrangementService(excluding: Remotes.displayRules), paths: paths, defaultZoom: store.config.zoomSteps)
         catalog = AppCatalog(apps: apps, windows: windows, excluding: Set(remotes.flatMap(\.identity.bundleIDs)))
         touch = TouchTap(injectors: remotes.map(\.identity.injector))
         state.config = store.config

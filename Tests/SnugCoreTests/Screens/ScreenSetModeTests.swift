@@ -211,6 +211,37 @@ struct ScreenSetModeTests {
         #expect(rig.journal.all.filter { $0.hasSuffix("永久") }.count == 2)
     }
 
+    @Test func deferredMainKeepsCurrentPhysicalMode() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        rig.set.setRemote(false)
+        rig.set.setRemote(true)
+        rig.displays.others = [1: redmi30, 2: hp]
+        rig.displays.otherNames[2] = "示例远控 1"
+        var wish = rig.desk.wish
+        wish.behavior = .computer
+        wish.main = true
+        rig.set.setWishes([wish])
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == redmi30)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("mode ") })
+    }
+
+    @Test(arguments: ["示例远控 2", "Dell"])
+    func lostRemoteWindowCannotBeSentBackToStaleCoordinates(original: String) async throws {
+        let rig = try Rig()
+        rig.displays.others[2] = hp
+        rig.displays.otherNames[2] = original
+        rig.displays.otherBounds[2] = CGRect(x: 0, y: 0, width: 1500, height: 900)
+        let safe = finderHome.offsetBy(dx: 2100, dy: 0)
+        rig.displays.onCreate = { [unowned rig] in
+            rig.displays.otherNames[2] = "示例远控 1"
+            rig.windows.setFrame(finder.key, safe)
+        }
+        await rig.ready()
+        #expect(rig.windows.window(finder.key)?.frame == safe)
+    }
+
     @Test func remoteDisplaysKeepTheirOwnModesAndStillTrackWindowPositions() async throws {
         let rig = try Rig()
         rig.displays.others = [1: redmi60, 2: hp, 3: hp]

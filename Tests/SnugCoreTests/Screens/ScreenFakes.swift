@@ -470,6 +470,11 @@ final class FakeArrangement: DisplayArrangement {
         return all
     }
 
+    var matchesClaim = true
+    func remoteDisplayCount() -> Int? {
+        displays?.otherDisplays().filter { !$0.allowsModeRestore }.count
+    }
+
     func makeMain(_ id: DisplayID) async -> Bool {
         journal.add("main \(id)")
         guard !fails, let shift = origins()[id] else { return false }

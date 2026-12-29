@@ -126,6 +126,12 @@ public final class DeskSet {
         env.liveDesks = { [weak self] in self.map { Array($0.desks.values) } ?? [] }
         screens.placedWindows = { [weak self] in Set(self?.desks.values.flatMap(\.ownedKeys) ?? []) }
         screens.isCurrent = { [weak self] plan in self?.wishes == plan }
+        screens.canClaim = { [weak self] in self?.state.suspended == false }
+        screens.deferComputer = { [weak self] in
+            guard let self, computer != nil else { return }
+            resetComputer()
+            setWishes([])
+        }
         screens.onRestoreMiss = { [weak self] failed in
             guard let self else { return }
             for desk in desks.values where desk.state.preparing { desk.preserveHome(failed) }
@@ -440,7 +446,7 @@ public final class DeskSet {
               wishes == [computer.wish], desks.count == 1, let desk = desks[computer.identity.id],
               desk.wanted, !desk.invalidated, !desk.behavior.touch, let display = desk.state.display,
               screens.display(desk.id) == display, screens.fit(desk.id) == computer.wish.fit,
-              !computer.wish.main || screens.mainScreen == desk.id else { return false }
+              !computer.wish.main || screens.mainScreen == desk.id || screens.deferredMain == desk.id else { return false }
         let now = timeline.now
         if let missingSince { return now - missingSince < ConnectionTracker.disconnectDebounce }
         missingSince = now
@@ -459,9 +465,19 @@ public final class DeskSet {
             let next = Computer(identity: Workspace(owner: owner, controller: name, id: wish.id), wish: wish)
             if workspace != nil { endWorkspace() }
             if computer != next { resetComputer() }
+            if screens.display(wish.id) == nil, computer == nil, !screens.canStartComputer() {
+                setWishes([])
+                return
+            }
             computer = next
             missingSince = nil
             state.suspended = false
+            if wish.main, wishes == incoming, screens.revisitMain(wish.id) {
+                lane.runCoalesced("revisitMain") {
+                    guard self.computer == next, !self.state.suspended, self.wishes == incoming else { return }
+                    await self.reconcile()
+                }
+            }
             setWishes(incoming)
             return
         }

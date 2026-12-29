@@ -18,7 +18,7 @@ final class ScreenProbe: NSObject, NSApplicationDelegate {
     private var shuttingDown = false
     /// 设主屏之前各屏的原点；没设过主屏是 nil
     private var savedOrigins: [DisplayID: CGPoint]?
-    private let arrangement = DisplayArrangementService()
+    private let arrangement = DisplayArrangementService(excluding: Remotes.displayRules)
 
     init(screens: [ProbeScreen]) { self.screens = screens }
 

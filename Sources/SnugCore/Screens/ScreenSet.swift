@@ -54,6 +54,28 @@ public final class ScreenSet {
     private let lane: SerialLane
     /// 设主屏之前各屏的原点（按 Snug 的屏出现前的主屏换算）。设回成功才清；摆不回去时留着，再设主屏时还用这份最早的
     private var savedOrigins: [DisplayID: CGPoint]?
+    private var expectedOrigins: [DisplayID: CGPoint]?
+    /// 双屏期间等显示器变化再检查，避免每次轮询都扫描屏幕。已有屏不会因此被撤掉。
+    private var blocked: (revision: Int, until: TimeInterval)?
+    func canStartComputer() -> Bool {
+        if let blocked, blocked.revision == topologyRevision, timeline.now < blocked.until { return false }
+        guard let count = arrangement.remoteDisplayCount() else { return false }
+        guard count < 2 else {
+            if blocked == nil { Log.info("远控已使用多屏，暂停新建电脑屏") }
+            blocked = (topologyRevision, timeline.now + 2)
+            return false
+        }
+        blocked = nil
+        return true
+    }
+    var deferComputer: (() -> Void)?
+    var canClaim: () -> Bool = { true }
+    private(set) var deferredMain: ScreenID?
+    private var deferredAt: (revision: Int, until: TimeInterval)?
+    func revisitMain(_ id: ScreenID) -> Bool {
+        guard deferredMain == id, let deferredAt else { return false }
+        return deferredAt.revision != topologyRevision || timeline.now >= deferredAt.until
+    }
     /// 此刻被设成主屏的那块 Snug 屏
     private(set) var mainScreen: ScreenID?
     /// Snug 的屏出现之前的主屏（建第一块屏前记下）：设主屏记账时按它算原来的排布
@@ -182,7 +204,8 @@ public final class ScreenSet {
             }
             if await !displays.retire(display) { offline = false }
             // 设回没摆成的那块主屏撤掉了：系统按剩下这组屏记的排布摆回，坐标回到没设主屏时的样子
-            if claimed?.display == display { claimed = nil }
+            if claimed?.display == display { forgetArrangement() }
+            if deferredMain == id { deferredMain = nil }
             live[id] = nil
             states[id] = nil
             retiredRemote = retiredRemote || wasRemote
@@ -194,6 +217,11 @@ public final class ScreenSet {
         var overlap: TimeInterval = 0
         for wish in create {
             guard isCurrent(wishes) else { break }
+            if remote, !wish.behavior.touch, !canStartComputer() {
+                states[wish.id] = nil
+                deferComputer?()
+                break
+            }
             do {
                 var stableSince: (time: TimeInterval, revision: Int)?
                 let (display, adjusted) = try await displays.create(wish.spec, wish.fit) { surface in
@@ -241,6 +269,7 @@ public final class ScreenSet {
         // 远程软件可能在 Snug 认出控制端之前，先把物理主屏拨到推流用的临时模式。会话屏要接管主屏时，
         // 模式按连入前持续记录的空闲基线恢复；窗口位置仍按这次加屏前的真实位置善后。
         let addingMain = isCurrent(wishes) && create.contains { $0.main && created[$0.id] != nil }
+            && arrangement.remoteDisplayCount() == 0
         let restoreModes = addingMain ? useIdleModes(in: &before)
             : Set(before.others.filter(\.allowsModeRestore).map(\.id))
         let batch = Retiring(displays: gone, before: before, permanently: !gone.isEmpty && created.isEmpty && !remote,
@@ -393,7 +422,11 @@ public final class ScreenSet {
             at[display] = displays.bounds(display)
         }
         WorkspaceClock.mark("开始还原其他窗口")
-        let targets = Self.following(before.windows, from: was, to: at)
+        let lost = before.others.filter { at[$0.id] == nil }
+        let restorable = before.windows.filter { _, frame in
+            !lost.contains { $0.bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        }
+        let targets = Self.following(restorable, from: was, to: at)
         let failed = await windows.restore(targets, except: placedWindows())
         if !failed.isEmpty {
             let retry = targets.filter { failed.contains($0.key) }
@@ -427,6 +460,7 @@ public final class ScreenSet {
         }
         guard on != remote else { return false }
         remote = on
+        if !on { blocked = nil }
         if !on, persistOwed?.isEmpty == true { persistOwed = nil }
         return true
     }
@@ -482,7 +516,24 @@ public final class ScreenSet {
     /// 要设为主屏的那块建好了、还不是主屏：记下各屏的原点，再设。原主屏上的窗口跟着主屏搬过去（V11），不放回
     private func claimMain() async {
         guard isCurrent(wishes), mainScreen == nil, let wish = wishes.first(where: \.main), let display = live[wish.id]?.display else { return }
+        guard canClaim() else { return }
+        guard arrangement.remoteDisplayCount() == 0 else {
+            if deferredMain != wish.id { Log.info("远控屏在线或屏幕列表暂不可读，保留当前主屏") }
+            deferredMain = wish.id
+            deferredAt = (topologyRevision, timeline.now + 2)
+            return
+        }
+        // 一般错误只在显示器再变动后重试。已就绪的屏仍可承受短暂的名称空读。
+        deferredMain = wish.id
+        deferredAt = (topologyRevision, .infinity)
+        if savedOrigins != nil, !sameArrangement { forgetArrangement() }
         var before = arrangement.origins()
+        guard let shift = before[display] else { return }
+        if let current = before.first(where: { $0.value == .zero })?.key,
+           !live.values.contains(where: { $0.display == current }) {
+            homeMain = current
+        }
+        let expected = before.mapValues { CGPoint(x: $0.x - shift.x, y: $0.y - shift.y) }
         // 系统按这组屏幕记的排布已经把某块 Snug 屏设成了主屏（上次设了主屏没设回就退出了，同一次登录里再建这几块屏，11-17 实测）：
         // 按 Snug 的屏出现前的主屏换算原来的排布，不然不再当主屏时摆回的还是这个样子
         if let home = homeMain, let shift = before[home], shift != .zero {
@@ -497,6 +548,8 @@ public final class ScreenSet {
             if fresh { savedOrigins = nil }
             return
         }
+        deferredMain = nil
+        expectedOrigins = expected
         mainScreen = wish.id
         let origin = before[display] ?? .zero
         claimed = (display, CGVector(dx: origin.x, dy: origin.y))
@@ -504,15 +557,33 @@ public final class ScreenSet {
         await timeline.sleep(Self.topologySettle)
     }
 
+    private var sameArrangement: Bool {
+        arrangement.remoteDisplayCount() == 0 && arrangement.origins() == expectedOrigins && arrangement.matchesClaim
+    }
+
+    private func forgetArrangement() {
+        claimed = nil
+        savedOrigins = nil
+        expectedOrigins = nil
+        homeMain = nil
+    }
+
     private func restoreArrangement(because reason: String) async {
         guard let saved = savedOrigins else { return }
+        guard sameArrangement else {
+            forgetArrangement()
+            Log.warn("屏幕或排布已变化，跳过原点写入")
+            return
+        }
         onTopologyChange?()
         if await arrangement.restore(saved) {
             Log.info("\(reason)，排布摆回设主屏之前（\(Self.describe(saved))）")
             savedOrigins = nil
+            expectedOrigins = nil
             claimed = nil
         } else {
-            // 留着：再设主屏时还用这份最早的；屏撤掉时 macOS 按这组屏幕记的排布摆回
+            // 只有同一组屏上的临时失败才可重试，不能把旧原点交给新硬件。
+            if !sameArrangement { forgetArrangement() }
             Log.error("\(reason)，排布没能摆回去（\(Self.describe(saved))），屏撤掉时系统会按这组屏幕记的排布摆回")
         }
         await timeline.sleep(Self.topologySettle)

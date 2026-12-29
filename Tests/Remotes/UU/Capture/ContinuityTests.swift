@@ -130,6 +130,18 @@ struct ContinuityTests {
         #expect(link.sample(capture: true, live: true, power: .held(8), now: 28) == true)
     }
 
+    @Test func reusingAnAssertionSampleIsNotCorroboration() {
+        var link = CaptureContinuity()
+        _ = link.sample(capture: true, live: true, power: .held(7), now: 0)
+        _ = link.sample(capture: true, live: true, power: .absent, now: 1)
+        _ = link.sample(capture: true, live: true, power: .absent, now: 4)
+        _ = link.sample(capture: false, live: true, power: .held(8), now: 5, measuredAt: 4.9)
+        _ = link.sample(capture: false, live: true, power: .held(8), now: 5.5, measuredAt: 4.9)
+        #expect(link.retired)
+        _ = link.sample(capture: false, live: true, power: .absent, now: 6)
+        #expect(link.retired)
+    }
+
     @Test func unprovenAssertionCannotRestoreOldOverlay() {
         var link = CaptureContinuity()
         _ = link.sample(capture: true, live: true, power: .held(7), now: 0)

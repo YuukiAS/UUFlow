@@ -80,7 +80,7 @@ package final class UURemoteAdapter: RemoteAdapter {
         let previous = continuity.generation
         let live = overlay || (reading.fresh && (reading.localCard || !reading.table.names.isEmpty))
         let wasRetired = continuity.retired
-        let active = continuity.sample(capture: capture.active, live: live, power: assertion, now: now)
+        let active = continuity.sample(capture: capture.active, live: live, power: assertion, now: now, measuredAt: power.sampled)
         if continuity.generation != previous {
             controllers.reset()
             // 上一次实读和发现换代之间，新会话的开流日志可能已经到达。

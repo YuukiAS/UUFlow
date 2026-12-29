@@ -26,6 +26,7 @@ package struct CaptureContinuity: Sendable {
     private var missingSince: TimeInterval?
     private var released: UInt64?
     private var candidate: UInt64?
+    private var candidateSample: TimeInterval = 0
     package var timedOut: Bool { retired && released == nil && candidate == nil && assertion == nil }
 
     package init() {}
@@ -37,11 +38,13 @@ package struct CaptureContinuity: Sendable {
         retired = retired || assertion != nil
     }
 
-    package mutating func sample(capture: Bool?, live: Bool, power: DisplayAssertion, now: TimeInterval) -> Bool {
+    package mutating func sample(capture: Bool?, live: Bool, power: DisplayAssertion, now: TimeInterval,
+                                 measuredAt: TimeInterval? = nil) -> Bool {
         if case .held(let id) = power {
             if released == id { return false }
             if candidate == id {
-                guard live || capture == true else { return false }
+                // 两次轮询可能拿到同一份后台快照。只有独立读数才能确认这次换代。
+                guard (measuredAt ?? now) > candidateSample, live || capture == true else { return false }
                 candidate = nil
             } else if retired && assertion == id && released == nil {
                 guard live else { return false }
@@ -51,6 +54,7 @@ package struct CaptureContinuity: Sendable {
                 self = CaptureContinuity()
                 released = previous
                 candidate = id
+                candidateSample = measuredAt ?? now
                 retired = true
                 return false
             }

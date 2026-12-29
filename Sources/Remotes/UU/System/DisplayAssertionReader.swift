@@ -8,7 +8,7 @@ final class DisplayAssertionReader {
     private var job: Task<Void, Never>?
     private var result: DisplayAssertion = .unknown
     private(set) var lastHeldSample: Date?
-    private var sampled = -Double.infinity
+    private(set) var sampled = -Double.infinity
 
     func poll(pid: pid_t, now: TimeInterval) -> DisplayAssertion {
         if job == nil && now - sampled >= 1 {

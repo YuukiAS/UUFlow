@@ -4,7 +4,7 @@ import Foundation
 public enum KeyboardService: Equatable, Sendable {
     case missing, disconnected, unavailable, applied, releasing, releaseUnknown
 
-    private struct Report: Decodable {
+    struct Report: Decodable {
         let source: String
         let selection_updated_at: TimeInterval?
         let request_id: UUID?
@@ -12,6 +12,7 @@ public enum KeyboardService: Equatable, Sendable {
         let applied: Bool
         let mode: String?
         let reason: String?
+        let state_reason: String?
     }
 
     public static func read(_ data: Data?, installed: Bool, mode: KeyboardMode,

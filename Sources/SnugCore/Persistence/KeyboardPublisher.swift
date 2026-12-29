@@ -5,15 +5,26 @@ public struct KeyboardPublisher {
     private let url: URL
     private var last: SessionKeyboard?
     private var written: Date?
+    private var writtenUptime: UInt64 = 0
     public private(set) var changedAt: TimeInterval?
     public private(set) var requestID: UUID?
     private var order: UInt64 = 0
 
     public init(url: URL) { self.url = url }
 
-    public func expired(at now: Date) -> Bool {
+    /// 助手可能在两拍之间观察到回拨。只让本次明确被撤销的请求进入重新识别。
+    public func revoked(by data: Data?, now: Date) -> Bool {
+        guard last?.active == true, let requestID, let data,
+              let report = try? JSONDecoder().decode(KeyboardService.Report.self, from: data),
+              report.request_id == requestID, report.source == "uuflow",
+              (0...5).contains(now.timeIntervalSince1970 - report.checked_at) else { return false }
+        return report.state_reason == "out_of_order" || report.state_reason == "expired"
+    }
+
+    public func expired(at now: Date, uptime: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
         guard let written, last?.active == true else { return false }
-        return !(0..<20).contains(now.timeIntervalSince(written))
+        return uptime < writtenUptime || uptime - writtenUptime >= 20_000_000_000
+            || !(0..<20).contains(now.timeIntervalSince(written))
     }
 
     @discardableResult
@@ -42,6 +53,7 @@ public struct KeyboardPublisher {
         try data.write(to: url, options: .atomic)
         last = keyboard
         written = now
+        writtenUptime = heartbeat
         changedAt = request
         requestID = id
         order = sequence

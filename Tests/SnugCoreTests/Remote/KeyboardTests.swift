@@ -127,6 +127,34 @@ struct KeyboardTests {
         #expect(closed["controller_name"] is NSNull)
     }
 
+    @Test func activeLeaseExpiresAcrossClockCorrection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var k = SessionKeyboard()
+        k.observe(active: true, names: ["A"], bindings: rules)
+        var output = KeyboardPublisher(url: root.appendingPathComponent("state.json"))
+        let now = Date(timeIntervalSince1970: 1000)
+        try output.publish(k, now: now)
+        let id = try #require(output.requestID)
+        let uptime = DispatchTime.now().uptimeNanoseconds
+        #expect(output.expired(at: now.addingTimeInterval(17), uptime: uptime + 20_000_000_000))
+        func report(_ request: UUID, _ stamp: Double, _ reason: String) -> Data {
+            Data("""
+            {"source":"uuflow","applied":true,"checked_at":\(stamp),"mode":"off","request_id":"\(request.uuidString)","state_reason":"\(reason)"}
+            """.utf8)
+        }
+        #expect(!output.revoked(by: report(UUID(), 999, "out_of_order"), now: now))
+        #expect(!output.revoked(by: report(id, 990, "out_of_order"), now: now))
+        #expect(!output.revoked(by: report(id, 1000, "active"), now: now))
+        #expect(output.revoked(by: report(id, 1000, "out_of_order"), now: now))
+        k.suspend()
+        try output.publish(k, now: now)
+        #expect(!output.revoked(by: report(id, 1000, "out_of_order"), now: now))
+        k.observe(active: true, names: ["A"], bindings: rules)
+        try output.publish(k, now: now)
+        #expect(output.requestID != id)
+    }
+
     @Test func feedbackMustMatch() {
         let now = Date(timeIntervalSince1970: 200)
         func result(_ time: Double, _ changed: Double, _ ok: Bool = true) -> KeyboardService {

@@ -6,6 +6,7 @@ struct KeyboardOutput {
     private var publisher: KeyboardPublisher
     private let report: URL
     private let helper: URL
+    private var revoked = false
     private(set) var link = KeyboardLink.unknown
     private(set) var closed = false
     private(set) var writeFailed = false
@@ -16,7 +17,7 @@ struct KeyboardOutput {
         helper = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/lib/uu-keyboard/auto.py")
     }
 
-    func expired(at now: Date) -> Bool { publisher.expired(at: now) }
+    func expired(at now: Date) -> Bool { revoked || publisher.expired(at: now) }
 
     mutating func update(_ keyboard: SessionKeyboard, now: Date) -> KeyboardService {
         // 即使自己的请求写不出去，也要保留独立的停用入口。
@@ -26,6 +27,7 @@ struct KeyboardOutput {
         closed = data.map { KeyboardLink.idleClosed($0, now: now) } ?? false
         do {
             try publisher.publish(keyboard, now: now)
+            revoked = publisher.revoked(by: data, now: now)
             writeFailed = false
         } catch {
             if !writeFailed { Log.error("键盘状态写入失败，下次采样重试：\(error)") }

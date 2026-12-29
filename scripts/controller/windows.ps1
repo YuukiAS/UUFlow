@@ -33,12 +33,12 @@ try {
     Invoke-Checked 'ctest' @('--test-dir',$tree,'-C','Release','--no-tests=error','--output-on-failure','-V') |
         Tee-Object -Variable transcript
     $summary = $transcript -join [Environment]::NewLine
-    foreach ($test in @('contract','callbacks','identity','panel','pointer_state')) {
+    foreach ($test in @('contract','callbacks','identity','panel','pointer_state','touchpad_state')) {
         if ($summary -notmatch ("Test #\d+: " + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
         Write-Result "$test=PASS"
     }
     foreach ($line in $transcript) {
-        if ($line -match '^\d+: (\d+ (routes|frames|pointer checks) passed)$') { Write-Result $Matches[1] }
+        if ($line -match '^\d+: (\d+ (routes|frames|pointer checks|touchpad checks) passed)$') { Write-Result $Matches[1] }
     }
     $stage = 'imports'
     $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -68,6 +68,7 @@ try {
         if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
         foreach ($dll in $libraries) {
             Write-Result ($prefix + "import=$dll")
+            if ($prefix -eq 'touchpad.' -and $dll -eq 'hid.dll') { continue }
             if ($dll -notmatch '^(kernel32|user32|gdi32|shell32|advapi32|dwmapi|ole32|oleaut32|combase|rpcrt4|bcrypt|ntdll|shcore|api-ms-win-(core|security|eventing|shcore)-[a-z0-9-]+)\.dll$') {
                 throw "Unexpected import $dll"
             }
@@ -83,6 +84,14 @@ try {
         if (!$probeCheck.WaitForExit(5000)) { $probeCheck.Kill(); throw 'Pointer check timeout' }
         if ($probeCheck.ExitCode -ne 2) { throw 'Pointer argument check failed' }
     } finally { $probeCheck.Dispose() }
+    $stage = 'touchpad'
+    $touchpad = Join-Path $bin 'UUFlowTouchpad.exe'
+    Test-Binary $touchpad 'touchpad.'
+    $loadCheck = [System.Diagnostics.Process]::Start($touchpad, '--invalid')
+    try {
+        if (!$loadCheck.WaitForExit(5000)) { $loadCheck.Kill(); throw 'Touchpad check timeout' }
+        if ($loadCheck.ExitCode -ne 2) { throw 'Touchpad argument check failed' }
+    } finally { $loadCheck.Dispose() }
     $stage = 'package'
     $zip = Join-Path $root 'UUFlow-win-x64.zip'
     Compress-Archive -LiteralPath $app -DestinationPath $zip
@@ -128,6 +137,10 @@ try {
     Copy-Item -LiteralPath $probe -Destination $root
     [System.IO.File]::WriteAllText((Join-Path $root 'UUFlowPointer.exe.sha256'), "$probeHash  UUFlowPointer.exe" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
     Write-Result "pointer.sha256=$probeHash"
+    $padHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $touchpad).Hash.ToLowerInvariant()
+    Copy-Item -LiteralPath $touchpad -Destination $root
+    [System.IO.File]::WriteAllText((Join-Path $root 'UUFlowTouchpad.exe.sha256'), "$padHash  UUFlowTouchpad.exe" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
+    Write-Result "touchpad.sha256=$padHash"
     Write-Output $zip
 } catch {
     Write-Result "failed=$stage"

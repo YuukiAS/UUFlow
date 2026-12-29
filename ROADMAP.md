@@ -20,8 +20,8 @@ Phase 1 的设备专属屏、自动路由和物理屏恢复已完成。Mac mini 
 | G3 | 手机最近窗口先可用，横屏输入用可收侧栏，平板旋转后继续操作 | [小屏工作区](#touch-workspace)，可独立推进 |
 | G4 | 在 Mac 上单击 Control 切换系统快捷键去向，先验证 Alt+Tab | [Phase 3](#shortcut-routing) |
 | G5 | 在 Windows 上切换去向，用 Caps Lock 切换远端输入源 | [Phase 4](#windows-caps) |
-| G6 | 先验证 Mac 手势只作用于目标端，再评估 Windows | [Phase 5–6](#trackpad) |
-| G7 | Windows 被控端支持 Legion 和 CUHK Workstation | [仅规划](#windows-host) |
+| G6 | 独立验证 Windows 触控板，Mac 手势暂缓 | [Phase 5–6](#trackpad) |
+| G7 | Windows 被控端支持 Legion 和 CUHK Workstation | [独立实施](#windows-host) |
 | GX | 从安卓桌面请求直达指定应用，失败时仍可进入普通横屏 | [独立探索](#android-app) |
 
 ### 两轮设计如何衔接
@@ -580,7 +580,7 @@ REMOTE 下同一手势只作用于远程 Mac，本机不能同时执行。
 
 # Phase 6：Windows 触控板与后续增强
 
-只有 macOS 触控板方案证明实际价值后，再评估 Windows Precision Touchpad。
+Windows Precision Touchpad 独立推进。[只读观察程序](docs/touchpad.md)与托盘分开构建，暂不拦截 Windows 手势。Mac 控制端手势暂缓。
 
 重点确认：
 
@@ -594,13 +594,13 @@ REMOTE 下同一手势只作用于远程 Mac，本机不能同时执行。
 ---
 
 <a id="windows-host"></a>
-# G7　Windows 被控端（规划）
+# G7　Windows 被控端
 
 Legion 和 CUHK Workstation 都需要能作为 Windows 被控端。控制端与被控端各自可以单独使用，也可以装在同一台电脑上。两种角色分别启停，分别确认当前会话和权限。
 
 同机共存时，入站操作只作用于被控会话。控制端只处理本机用户在已确认的前台远控窗口发起的操作，不能把收到的动作再次转发。失焦、断线或身份不明时，控制端回到本机。
 
-后续分别评估按设备适配屏幕、切换和恢复窗口工作区、选择键盘布局与输入源。画面和键鼠传输继续由 UU远程负责。当前只记录需求，暂缓开发，G6 和 GX 计划保持不变。
+先做隔离进程收发与恢复，分别验证按设备适配屏幕、切换和恢复窗口工作区、选择键盘布局与输入源。画面和键鼠传输继续由 UU远程负责。
 
 ---
 
@@ -633,4 +633,4 @@ Local Compute 不再复制 UUFlow 的控制端识别实现。
 
 # 当前实施顺序
 
-以[顶部任务表](#current-goals)和 [GOALS.md](GOALS.md) 为准。优先 G1、G2，之后建议 G3、G4、G5、G6。小屏工作区可独立推进，GX 单独评估。Phase 1、产品改名和上游运行时更新收口已完成，继续作为回归基线。
+以[顶部任务表](#current-goals)和 [GOALS.md](GOALS.md) 为准。优先修复 G1、G2 输入交接。G3、G4、G5、Windows G6、G7 和 GX 并行，按各自真实依赖接入。Phase 1、产品改名和上游运行时更新收口已完成，继续作为回归基线。

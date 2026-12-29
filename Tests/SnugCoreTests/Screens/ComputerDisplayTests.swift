@@ -33,6 +33,93 @@ struct ComputerDisplayTests {
         return rig
     }
 
+    private func stream(_ rig: Rig, _ c: AppConfig, _ display: DisplayID?, unconfirmed: DisplayID? = nil) {
+        let plan = ScreenPlan.wishes(config: c, remote: true, controllers: ["A"], trusted: true)
+        rig.set.setSessionWishes(plan, owner: "adapter", controllers: ["A"], streamedDisplay: display,
+                                 unconfirmedDisplay: unconfirmed, computerConfig: c)
+    }
+
+    @Test(arguments: ["rename", "main", "gap-rename", "gap-main"])
+    func settingsCannotConfirmMissingStream(_ change: String) async throws {
+        var c = config()
+        let rig = try await ready(c)
+        stream(rig, c, 101)
+        stream(rig, c, 202)
+        stream(rig, c, nil)
+        #expect(!rig.set.state.matchesStream(101))
+        if change.hasPrefix("gap-") { send(rig, [], c) }
+        if change.hasSuffix("rename") { c.screens[0].name = "书桌" }
+        else { c.bindController("A", to: .phone, mainDuringSession: false) }
+        if change.hasPrefix("gap-") { send(rig, [], c) }
+        stream(rig, c, nil)
+        await rig.set.idle()
+        #expect(rig.desk.state.display == 101)
+        #expect(!rig.set.state.matchesStream(101))
+        rig.journal.clear()
+        await rig.pull(finder)
+        #expect(rig.journal.all.isEmpty)
+        stream(rig, c, 101)
+        await rig.pull(finder)
+        #expect(rig.set.state.desks[.phone]?.brought.contains(finder.key) == true)
+    }
+
+    @Test(arguments: ["blank", "back", "gap", "uncertain", "multiple"])
+    func computerRejectsOldLibraryActions(_ scenario: String) async throws {
+        let c = config(), rig = try await ready(c)
+        stream(rig, c, 101)
+        await rig.pull(finder)
+        rig.journal.clear()
+        let running = rig.apps.run(app, pid: 301)
+        rig.set.putBack(finder.key, on: .phone)
+        rig.desk.newWindow(running)
+        rig.desk.pull(ghostty)
+        if scenario == "gap" {
+            rig.set.setSessionWishes([], owner: "adapter", controllers: [], unconfirmedDisplay: 202, computerConfig: c)
+        } else if scenario == "multiple" {
+            rig.set.setSessionWishes([], owner: "adapter", controllers: ["A", "B"], streamedDisplay: 202, computerConfig: c)
+        } else if scenario == "uncertain" {
+            stream(rig, c, nil, unconfirmed: 202)
+        } else {
+            stream(rig, c, 202)
+        }
+        stream(rig, c, nil)
+        #expect(!rig.set.state.matchesStream(101))
+        if scenario == "back" { stream(rig, c, 101) }
+        else { rig.desk.pull(ghostty) }
+        await rig.set.idle()
+        #expect(rig.journal.all.isEmpty)
+        #expect(rig.desk.state.work == nil)
+        #expect(rig.set.state.desks[.phone]?.brought.contains(finder.key) == true)
+        stream(rig, c, 101)
+        rig.set.putBack(finder.key, on: .phone)
+        await rig.set.idle()
+        #expect(rig.set.state.desks[.phone]?.brought.contains(finder.key) == false)
+    }
+
+    @Test(arguments: [true, false])
+    func computerStreamSwitchDuringLookup(window: Bool) async throws {
+        let c = config(), rig = try await ready(c)
+        stream(rig, c, 101)
+        var changed = false
+        let switchBack: @MainActor @Sendable () -> Void = { [weak rig] in
+            guard let rig, !changed else { return }
+            changed = true
+            stream(rig, c, 202)
+            stream(rig, c, 101)
+        }
+        if window {
+            rig.windows.beforeLook.withLock { $0 = switchBack }
+            rig.desk.pull(finder)
+        } else {
+            rig.windows.beforeList.withLock { $0 = switchBack }
+            rig.desk.newWindow(rig.apps.run(app, pid: 300))
+        }
+        await rig.set.idle()
+        #expect(changed)
+        #expect(rig.journal.all.isEmpty)
+        #expect(rig.desk.state.work == nil)
+    }
+
     private func addRemote(_ rig: Rig, id: DisplayID) {
         rig.displays.others[id] = ScreenMode(ioModeID: 1, width: 1280, height: 720, pixelWidth: 1280,
                                             pixelHeight: 720, refreshRate: 60)

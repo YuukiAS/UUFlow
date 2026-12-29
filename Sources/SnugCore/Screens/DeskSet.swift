@@ -316,7 +316,7 @@ public final class DeskSet {
     /// 准备期只留最后一次选择。还原结束再与普通点选走同一条执行路径。
     private func pick(_ choice: Desk.Pick, on id: ScreenID) {
         guard let desk = desks[id], !desk.invalidated, desk.wanted, !state.suspended, !state.clearing,
-              !desk.behavior.touch || state.matchesStream(desk.state.surface), mayOperate() else { return }
+              state.matchesStream(desk.state.surface), mayOperate() else { return }
         if case .window(let window) = choice {
             guard !state.quitting.contains(window.key.pid), !state.closing.contains(window.key) else { return }
             WorkspaceClock.mark("首次选择窗口")
@@ -334,7 +334,7 @@ public final class DeskSet {
             lane.run {
                 guard self.workspaceGeneration == generation, self.desks[id] === desk,
                       surface == nil || desk.state.display == surface,
-                      !desk.behavior.touch || self.streamRevision == revision else { return desk.cancel(ticket) }
+                      self.streamRevision == revision else { return desk.cancel(ticket) }
                 await self.execute(choice, on: desk, ticket: ticket)
             }
         }
@@ -351,8 +351,7 @@ public final class DeskSet {
                   !self.state.suspended, !self.state.clearing, self.mayOperate() else { return false }
             if case .window(let window) = choice,
                self.state.quitting.contains(window.key.pid) || self.state.closing.contains(window.key) { return false }
-            return !desk.behavior.touch || (self.streamRevision == revision && desk.state.display == display
-                                            && self.state.matchesStream(display))
+            return self.streamRevision == revision && desk.state.display == display && self.state.matchesStream(display)
         }
         guard valid() else {
             if let ticket { desk.cancel(ticket) }
@@ -424,7 +423,7 @@ public final class DeskSet {
         let revision = streamRevision
         lane.run {
             guard self.workspaceGeneration == generation, self.desks[id] === desk,
-                  !desk.behavior.touch || self.streamRevision == revision else { return desk.cancel(ticket) }
+                  self.streamRevision == revision else { return desk.cancel(ticket) }
             await self.execute(.app(app.app), on: desk, ticket: ticket, newWindowIn: app.pid)
         }
     }
@@ -460,7 +459,25 @@ public final class DeskSet {
         if missingSince == nil { invalidateComputerActions() }
         computer = nil
         missingSince = nil
+        // 撤屏是异步的。名称暂时读空时若同屏先恢复，仍须等同屏实读或明确结束会话。
+        state.reportedStream = nil
         state.suspended = false
+    }
+
+    /// 电脑屏的建屏与主屏策略不跟随串流焦点。切屏只撤销旧窗口操作。
+    private func observeComputerStream(_ display: DisplayID?, uncertain: DisplayID?) {
+        guard let computer, let observed = display ?? uncertain else { return }
+        let target = desks[computer.identity.id]?.state.display
+        if observed != target {
+            if !state.needsStreamConfirmation {
+                streamRevision += 1
+                onWorkspaceChange?()
+            }
+            state.needsStreamConfirmation = true
+        } else if display != nil {
+            state.needsStreamConfirmation = false
+        }
+        if let display { state.reportedStream = display }
     }
 
     /// 只暂缓撤掉已就绪的电脑屏。第一次读空就作废旧操作，不能用上次的设备名继续路由。
@@ -487,17 +504,23 @@ public final class DeskSet {
                                  streamedDisplay: DisplayID? = nil, unconfirmedDisplay: DisplayID? = nil,
                                  computerConfig: AppConfig? = nil) {
         if let pendingAction, pendingAction.display != streamedDisplay { clearAction() }
-        if controllers.isEmpty, incoming.isEmpty, holdComputer(owner: owner, config: computerConfig) { return }
+        if controllers.count != 1, incoming.isEmpty {
+            observeComputerStream(nil, uncertain: streamedDisplay ?? unconfirmedDisplay)
+            if controllers.isEmpty, holdComputer(owner: owner, config: computerConfig) { return }
+        }
         if let owner, controllers.count == 1, let name = controllers.first, computerConfig != nil,
            incoming.count == 1, let wish = incoming.first, !wish.behavior.touch {
             let next = Computer(identity: Workspace(owner: owner, controller: name, id: wish.id), wish: wish)
             if workspace != nil { endWorkspace() }
-            if computer != next { resetComputer() }
+            // 改名、调整临时主屏都不是换机，不能借此把最后一次异屏回报抹掉。
+            if computer?.identity != next.identity { resetComputer() }
+            else if computer?.wish != wish, missingSince == nil { invalidateComputerActions() }
             if screens.display(wish.id) == nil, computer == nil, !screens.canStartComputer() {
                 setWishes([])
                 return
             }
             computer = next
+            observeComputerStream(streamedDisplay, uncertain: unconfirmedDisplay)
             missingSince = nil
             state.suspended = false
             if wish.main, wishes == incoming, screens.revisitMain(wish.id) {
@@ -639,13 +662,11 @@ public final class DeskSet {
 
     /// 电脑屏资源库里的「还原」：把 Snug 挪过来的这个窗口放回原处
     public func putBack(_ window: WindowKey, on id: ScreenID) {
-        guard !state.suspended, !state.clearing, let desk = desks[id], desk.wanted,
+        guard let valid = actionCheck(on: id), let desk = desks[id],
               desk.state.brought.contains(window) else { return }
-        let generation = workspaceGeneration
         let ticket = desk.begin(.puttingBack)
         lane.run {
-            guard generation == self.workspaceGeneration, self.desks[id] === desk, desk.wanted,
-                  !self.state.suspended, !self.state.clearing, self.mayOperate() else { return desk.cancel(ticket) }
+            guard valid(), desk.state.brought.contains(window) else { return desk.cancel(ticket) }
             await desk.perform(ticket) { await desk.putBackBrought(window) }
         }
     }
@@ -677,7 +698,7 @@ public final class DeskSet {
             guard let self, let desk, self.desks[id] === desk, desk.wanted, !desk.invalidated,
                   desk.state.display == display, !self.state.suspended, !self.state.clearing,
                   self.workspaceGeneration == generation, self.mayOperate() else { return false }
-            return !desk.behavior.touch || (self.streamRevision == revision && self.state.matchesStream(display))
+            return self.streamRevision == revision && self.state.matchesStream(display)
         }
         return check() ? check : nil
     }

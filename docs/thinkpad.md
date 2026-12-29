@@ -88,7 +88,7 @@ if ($LASTEXITCODE -ne 0) { throw "Pointer check exit $LASTEXITCODE" }
 
 构建目录中的 `UUFlowHost.exe` 独立于托盘，不随主包启动。两种模式都只接收匿名管道送来的固定测试会话。控制端在另一个进程中用样例按键生成消息。接收端不会接管键盘、改变系统输入法、改屏或移动用户窗口。
 
-如需复查，进入构建脚本输出的 `obj\Release`，在 cmd 中执行以下命令。
+解压构建脚本输出的 `UUFlowHostLab-win-x64.zip`。进入同时包含两个程序的文件夹，在 cmd 中执行以下命令。
 
 ```bat
 callbacks.exe --host-frame | UUFlowHost.exe --isolated
@@ -97,6 +97,8 @@ callbacks.exe --workspace-frames | UUFlowHost.exe --workspace
 
 第一条应显示 `slot=1 input=B` 和 `restored=A applied=1`。第二条依次显示 `window=2`、`window=1` 和 `restored=1 applied=2`。Windows 下第二条会创建隐藏的自有编辑框，按 16∶9 样例画面适配内容。关闭管道后核对原位置、大小、可见标志、两份草稿、选区和键盘布局，再销毁样例。其他平台只测管道、选择顺序和几何。
 
-残帧、重复帧和错序帧不会执行。写端悬挂时，接收进程从开始读管道起等待最多 1.5 秒，归还样例并退出。无需卸载。临时 Python 虚拟环境中的 `scripts/controller/host.py` 还会验证停在第二窗时断管、损坏输入和超时的恢复。
+要试不同的画面比例，在第二条命令末尾加一个空格和宽高，例如 `2560x1600`。两个样例编辑框会在 960 × 640 的区域内等比居中。第一行应为 `area=960x600+0+20`，表示内容宽 960、高 600，距左边 0、距上边 20。改用竖屏 `1600x2560` 时应为 `area=400x640+280+0`。两次都应回到窗口 1。只调整样例内容，不更改系统分辨率。
+
+残帧、重复帧和错序帧不会执行。第 4 个有效动作完成后立即恢复退出。此前写端悬挂时，接收进程从开始读管道起等待最多 1.5 秒，归还样例并退出。无需卸载。临时 Python 虚拟环境中的 `scripts/controller/host.py` 还会验证停在第二窗时断管、损坏输入和超时的恢复。
 
 Legion 与 CUHK Workstation 均需分别确认真实入站会话和独占操控权，才可接入真实显示、工作区与输入源。配对顺序只校验轮次。普通窗口标题和注入标志都不能证明是谁在控制。Legion 控制 Mac 时原来的旁路规则保持不变。

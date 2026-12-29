@@ -1,6 +1,7 @@
 // 仅限独立进程联调。工作区只可使用本进程创建的隐藏样例窗口。
 #include "inbound.hpp"
 #include "workspace.hpp"
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #ifdef _WIN32
@@ -12,6 +13,15 @@
 #endif
 
 namespace {
+// 只解释样例画幅，不接收屏号、设备身份或用户窗口句柄。
+bool parseSize(const char* value, int& width, int& height) {
+    const char* end = value + std::strlen(value);
+    const auto x = std::from_chars(value, end, width);
+    if (x.ec != std::errc{} || x.ptr == end || *x.ptr != 'x' || width < 1 || width > 65535) return false;
+    const auto y = std::from_chars(x.ptr + 1, end, height);
+    return y.ec == std::errc{} && y.ptr == end && uu::fit(uu::Workspace::canvas, width, height).has_value();
+}
+
 uint64_t clockMs() {
 #ifdef _WIN32
     return GetTickCount64();
@@ -64,11 +74,13 @@ Read readFrame(uu::Frame& frame, uint64_t start, uint64_t& first) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     const bool work = std::strcmp(argv[1], "--workspace") == 0;
     if (!work && std::strcmp(argv[1], "--isolated") != 0) return 2;
+    int width = 1920, height = 1080;
+    if (argc == 3 && (!work || !parseSize(argv[2], width, height))) return 2;
     uu::Workspace windows;
-    if (work && !windows.open()) return 9;
+    if (work && !windows.open(width, height)) return 9;
     uu::Inbound host;
     const auto start = clockMs();
     const uu::Admission proof{1, 101, 202, start, true, true, false};
@@ -96,6 +108,13 @@ int main(int argc, char** argv) {
         int written;
         if (work) {
             if (!windows.toggle()) { status = 9; break; }
+            if (!applied && argc == 3) {
+                const auto area = windows.area();
+                if (std::printf("area=%dx%d+%d+%d\n", area.width, area.height, area.x, area.y) < 0) {
+                    status = 7;
+                    break;
+                }
+            }
             written = std::printf("slot=%d window=%d\n", ++applied, windows.current());
         } else {
             input = input == 'A' ? 'B' : 'A';
@@ -105,6 +124,8 @@ int main(int argc, char** argv) {
             status = 7;
             break;
         }
+        // 最后一个允许的动作已处理。发端即使还持有管道，也立即归还样例。
+        if (!host.live()) break;
     }
     host.stop(clockMs());
     if (work) {

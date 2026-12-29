@@ -65,7 +65,7 @@ try {
         Write-Result ($prefix + "dependents=" + ($direct -join ','))
         Write-Output ($prefix + "imports=" + ($libraries -join ','))
         if (!$direct.Count -or !$libraries.Count -or (Compare-Object $direct $libraries)) { throw 'Import lists disagree' }
-        if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
+        if ($libraries -notcontains 'kernel32.dll' -or ($prefix -ne 'sender.' -and $libraries -notcontains 'user32.dll')) { throw 'Incomplete import report' }
         foreach ($dll in $libraries) {
             Write-Result ($prefix + "import=$dll")
             if ($prefix -eq 'touchpad.' -and $dll -eq 'hid.dll') { continue }
@@ -79,6 +79,8 @@ try {
     $stage = 'host'
     $receiver = Join-Path $bin 'UUFlowHost.exe'
     Test-Binary $receiver 'host.'
+    $sender = Join-Path $bin 'callbacks.exe'
+    Test-Binary $sender 'sender.'
     if ($env:GITHUB_ACTIONS -eq 'true') {
         $environment = Join-Path $root 'test-env'
         Invoke-Checked 'python' @('-m','venv','--without-pip',$environment)
@@ -102,6 +104,32 @@ try {
         if (!$loadCheck.WaitForExit(5000)) { $loadCheck.Kill(); throw 'Touchpad check timeout' }
         if ($loadCheck.ExitCode -ne 2) { throw 'Touchpad argument check failed' }
     } finally { $loadCheck.Dispose() }
+    $stage = 'hostLab'
+    $lab = Join-Path $root 'UUFlowHostLab'
+    $null = New-Item -ItemType Directory -Path $lab
+    Copy-Item -LiteralPath $sender,$receiver,'LICENSE','Windows/THIRD-PARTY.txt' -Destination $lab
+    Copy-Item -LiteralPath 'Windows/HostLab.md' -Destination (Join-Path $lab 'README.md')
+    $labZip = Join-Path $root 'UUFlowHostLab-win-x64.zip'
+    Compress-Archive -LiteralPath $lab -DestinationPath $labZip
+    $labTest = Join-Path $root 'lab-unpacked'
+    Expand-Archive -LiteralPath $labZip -DestinationPath $labTest
+    $unpackedLab = Join-Path $labTest 'UUFlowHostLab'
+    $labFiles = @('callbacks.exe','UUFlowHost.exe','LICENSE','THIRD-PARTY.txt','README.md')
+    if (@(Get-ChildItem $labTest -Recurse -File -Force).Count -ne $labFiles.Count) { throw 'Unexpected lab files' }
+    foreach ($name in $labFiles) {
+        $file = Join-Path $unpackedLab $name
+        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath (Join-Path $lab $name)).Hash) {
+            throw "Lab archive mismatch for $name"
+        }
+    }
+    foreach ($test in @('pipe.cmake','workspace.cmake')) {
+        Invoke-Checked 'cmake' @("-DSENDER=$unpackedLab\callbacks.exe","-DHOST=$unpackedLab\UUFlowHost.exe",'-P',"Windows/tests/$test")
+        Write-Result "hostLab.$test=PASS"
+    }
+    $labHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $labZip).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$labZip.sha256", "$labHash  UUFlowHostLab-win-x64.zip" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
+    Write-Result "hostLab.sha256=$labHash"
     $stage = 'package'
     $demo = Join-Path $root 'UUFlowTrial'
     $null = New-Item -ItemType Directory -Path $demo

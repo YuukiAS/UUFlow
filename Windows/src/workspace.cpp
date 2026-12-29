@@ -24,7 +24,7 @@ struct Workspace::Native {
 
     bool setup() {
         root = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
-            0, 0, 960, 640, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            canvas.x, canvas.y, canvas.width, canvas.height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!root || IsWindowVisible(root)) return false;
         layout = GetKeyboardLayout(0);
         if (!layout || !MapVirtualKeyExW('A', MAPVK_VK_TO_VSC, layout)) return false;
@@ -62,13 +62,10 @@ struct Workspace::Native {
         return true;
     }
 
-    bool apply(int selected, bool restoring) {
-        std::optional<Area> area;
-        if (!restoring) {
+    bool apply(int selected, const Area* area) {
+        if (area) {
             RECT box{};
-            if (!GetClientRect(root, &box)) return false;
-            area = fit({0, 0, int(box.right), int(box.bottom)}, 1920, 1080);
-            if (!area) return false;
+            if (!GetClientRect(root, &box) || box.right != canvas.width || box.bottom != canvas.height) return false;
         }
         for (int i = 0; i < 2; ++i) {
             if (!owns(i)) return false;
@@ -92,29 +89,35 @@ struct Workspace::Native {
     // 非 Windows 构建只核验同一管道协议、选择顺序和几何运算。
     bool setup() { return true; }
     bool restored() const { return true; }
-    bool apply(int, bool) { return fit({0, 0, 960, 640}, 1920, 1080) == Area{0, 50, 960, 540}; }
+    bool apply(int, const Area* area) {
+        return !area || (area->x >= 0 && area->y >= 0 && area->width > 0 && area->height > 0 &&
+            area->width + area->x <= canvas.width && area->height + area->y <= canvas.height);
+    }
 #endif
 };
 
 Workspace::Workspace() = default;
 Workspace::~Workspace() = default;
 
-bool Workspace::open() {
+bool Workspace::open(int width, int height) {
     if (native) return false;
+    auto fitted = fit(canvas, width, height);
+    if (!fitted) return false;
     auto candidate = std::make_unique<Native>();
     if (!candidate->setup()) return false;
+    content = *fitted;
     native = std::move(candidate);
     return true;
 }
 
 bool Workspace::toggle() {
-    if (!native || !native->apply(1 - selected, false)) return false;
+    if (!native || !native->apply(1 - selected, &content)) return false;
     selected = 1 - selected;
     return true;
 }
 
 bool Workspace::restore() {
-    if (!native || !native->apply(0, true)) return false;
+    if (!native || !native->apply(0, nullptr)) return false;
     selected = 0;
     return true;
 }

@@ -28,12 +28,15 @@ class Workspace {
     struct Native;
     std::unique_ptr<Native> native;
     int selected = 0;
+    Area content{};
 public:
     Workspace();
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     ~Workspace();
-    bool open();
+    static constexpr Area canvas{0, 0, 960, 640};
+    bool open(int width = 1920, int height = 1080);
+    Area area() const { return content; }
     bool toggle();
     int current() const { return selected + 1; }
     bool restore();

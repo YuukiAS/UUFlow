@@ -57,3 +57,40 @@ for flag, original, samples, stalls in [
                     child.kill()
                     child.wait()
     print(f'{flag} {len(samples)} pipe cases and {len(stalls)} open-pipe timeouts passed')
+
+# 四次后即使发送端没关管道，接收端也不应再等第五次。
+for flag, original, action, line in [
+    ('--isolated', b'A', b'1', b'slot=%d input=%c\n'),
+    ('--workspace', b'1', b'0', b'slot=%d window=%c\n'),
+]:
+    payload = b''.join(frame(i, action) for i in range(4))
+    lines = b''.join(line % (i, original[0] + i % 2) for i in range(1, 5))
+    with subprocess.Popen([host, flag], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            child.stdin.write(payload)
+            child.stdin.flush()
+            child.wait(timeout=4)
+            verify(child.returncode, child.stdout.read(), 0, lines, original)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    print(f'{flag} 4 slots restored with sender still open')
+
+for mode, size in [
+    ('--workspace', value) for value in (
+        '0x1080', '1080x0', '1x65535', '65535x1', '65536x65536', '1920X1080',
+        '1920x', 'x1080', '1920x1080x', '1920xx1080', '+1x1', '1x-1', '1x 2',
+        '4294967297x2', '2x18446744073709551617', '1x2\n', '',
+    )
+] + [('--isolated', '2560x1600')]:
+    result = subprocess.run([host, mode, size], input=switch, capture_output=True, timeout=4)
+    if result.returncode != 2 or result.stdout:
+        raise RuntimeError((mode, size, result.returncode, result.stdout))
+
+for size, area in [('1920x1080', b'960x540+0+50'), ('1600x2560', b'400x640+280+0'),
+                   ('65535x65535', b'640x640+160+0')]:
+    for payload, expected in [(switch, 0), (switch * 2, 6), (switch + switch[:3], 5)]:
+        result = subprocess.run([host, '--workspace', size], input=payload, capture_output=True, timeout=4)
+        verify(result.returncode, result.stdout, expected, b'area=' + area + b'\n' + second, b'1')
+print('workspace sizes: 18 argument rejections, 9 first-window restorations passed')

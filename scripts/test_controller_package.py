@@ -32,6 +32,15 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertEqual(json.loads(output), {})
         self.assertIn("warning", log.getvalue())
 
+    def test_host_lab_roundtrip(self):
+        script = (ROOT / 'scripts/controller/windows.ps1').read_text()
+        flow = (ROOT / '.github/workflows/windows.yml').read_text()
+        self.assertIn('UUFlowHostLab-win-x64.zip', flow)
+        self.assertIn('UUFlowHostLab-win-x64.zip', script)
+        unpacked = script.split('Expand-Archive -LiteralPath $labZip', 1)[1]
+        for name in ['callbacks.exe', 'UUFlowHost.exe', 'pipe.cmake', 'workspace.cmake', 'hostLab.sha256=']:
+            self.assertIn(name, unpacked)
+
     def test_icon_is_complete(self):
         data = (ROOT / 'Assets/AppIcon/Controller.ico').read_bytes()
         self.assertEqual(struct.unpack_from('<HHH', data), (0, 1, 5))

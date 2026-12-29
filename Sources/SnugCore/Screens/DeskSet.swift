@@ -22,6 +22,8 @@ public final class DeskSet {
         public var dismissed: Set<ScreenID> = []
         public var clearing = false
         public var suspended = false
+        /// 屏幕实际下线前，先从资源库撤下已不再需要的目标。
+        public fileprivate(set) var retiring: Set<ScreenID> = []
         /// 暂时读不到屏号时，不能把已知的异屏状态改成可操作。
         public fileprivate(set) var reportedStream: DisplayID?
 
@@ -82,6 +84,12 @@ public final class DeskSet {
         let id: ScreenID
     }
     private var workspace: Workspace?
+    private struct Computer: Equatable {
+        let identity: Workspace
+        let wish: ScreenWish
+    }
+    private var computer: Computer?
+    private var missingSince: TimeInterval?
     private struct Suspension {
         var since: TimeInterval
         var confirmed = false
@@ -162,6 +170,7 @@ public final class DeskSet {
         let previous = wishes
         wishes = next
         let ids = Set(next.map(\.id))
+        state.retiring = Set(desks.keys).subtracting(ids)
         for (id, desk) in desks where !ids.contains(id) { desk.wanted = false }
         for wish in next {
             if let desk = desks[wish.id] {
@@ -183,6 +192,7 @@ public final class DeskSet {
     /// 远程刚结束、屏还没撤完时点的不算：不然会挡掉下一次远程的屏
     public func dismissScreen(_ id: ScreenID) {
         guard let desk = desks[id], desk.wanted else { return }
+        state.retiring.insert(id)
         state.dismissed.insert(id)
         wishes.removeAll { $0.id == id }
         desk.wanted = false
@@ -236,6 +246,7 @@ public final class DeskSet {
         for id in desks.keys where !wanted.contains(id) && screens.states[id] == nil {
             desks[id] = nil
             state.desks[id] = nil
+            state.retiring.remove(id)
         }
         for (id, ok) in reshaped { await desks[id]?.reshaped(ok) }
         // 换了主屏（设、取消、换一块）：系统互换窗口时把留着的屏上的窗口换走了，挪回来
@@ -292,7 +303,8 @@ public final class DeskSet {
         }
     }
 
-    private func execute(_ choice: Desk.Pick, on desk: Desk, ticket: Desk.Ticket? = nil, original: CGRect? = nil) async {
+    private func execute(_ choice: Desk.Pick, on desk: Desk, ticket: Desk.Ticket? = nil,
+                         original: CGRect? = nil, newWindowIn: Int32? = nil) async {
         let generation = workspaceGeneration
         let revision = streamRevision
         let display = desk.state.display
@@ -313,7 +325,7 @@ public final class DeskSet {
         await desk.performPick(choice.work, ticket: ticket, original: original, whileValid: valid) {
             switch choice {
             case .window(let window): await self.place(window, on: desk)
-            case .app(let app): await self.openWindow(of: app, newWindowIn: nil, on: desk)
+            case .app(let app): await self.openWindow(of: app, newWindowIn: newWindowIn, on: desk)
             }
         }
     }
@@ -359,7 +371,13 @@ public final class DeskSet {
         guard !state.suspended, !state.clearing, !state.quitting.contains(app.pid) else { return Log.info("\(app.app.name) 正在退出，不新建窗口") }
         guard let desk = desks[id], !desk.invalidated else { return }
         let ticket = desk.begin(.opening(app.app))
-        lane.run { await desk.perform(ticket) { await self.openWindow(of: app.app, newWindowIn: app.pid, on: desk) } }
+        let generation = workspaceGeneration
+        let revision = streamRevision
+        lane.run {
+            guard self.workspaceGeneration == generation, self.desks[id] === desk,
+                  !desk.behavior.touch || self.streamRevision == revision else { return desk.cancel(ticket) }
+            await self.execute(.app(app.app), on: desk, ticket: ticket, newWindowIn: app.pid)
+        }
     }
 
     /// 关掉这块屏上的提示（「稍后」）。没退出的那个就不再盯了
@@ -371,6 +389,7 @@ public final class DeskSet {
 
     /// 身份变化必须跨过清场这一步。即使同一拍又指定同一块屏也不能合并。
     public func endWorkspace() {
+        resetComputer()
         if workspace != nil { clearWorkspace() }
         workspace = nil
         suspended = nil
@@ -378,8 +397,57 @@ public final class DeskSet {
         state.suspended = false
     }
 
+    private func invalidateComputerActions() {
+        // 触屏清场已经作废了旧动作，不能再递增代次使正在排队的清场无法收尾。
+        guard !state.clearing else { return }
+        workspaceGeneration += 1
+        forgetSession()
+        onWorkspaceChange?()
+    }
+
+    private func resetComputer() {
+        guard computer != nil else { return }
+        if missingSince == nil { invalidateComputerActions() }
+        computer = nil
+        missingSince = nil
+        state.suspended = false
+    }
+
+    /// 只暂缓撤掉已就绪的电脑屏。第一次读空就作废旧操作，不能用上次的设备名继续路由。
+    private func holdComputer(owner: String?, config: AppConfig?) -> Bool {
+        guard let computer, computer.identity.owner == owner, let config,
+              ScreenPlan.wishes(config: config, remote: true, controllers: [computer.identity.controller],
+                                 trusted: true) == [computer.wish],
+              !state.clearing, !screens.awaitingRetirement, screens.isRemote,
+              wishes == [computer.wish], desks.count == 1, let desk = desks[computer.identity.id],
+              desk.wanted, !desk.invalidated, !desk.behavior.touch, let display = desk.state.display,
+              screens.display(desk.id) == display, screens.fit(desk.id) == computer.wish.fit,
+              !computer.wish.main || screens.mainScreen == desk.id else { return false }
+        let now = timeline.now
+        if let missingSince { return now - missingSince < ConnectionTracker.disconnectDebounce }
+        missingSince = now
+        state.suspended = true
+        invalidateComputerActions()
+        Log.info("电脑控制端暂未识别，暂停窗口操作，等下一次实读")
+        return true
+    }
+
+    /// computerConfig 仅在连接和权限都有效时传入。旧绑定只用来否决保留，不能触发任何新操作。
     public func setSessionWishes(_ incoming: [ScreenWish], owner: String?, controllers: [String],
-                                 streamedDisplay: DisplayID? = nil) {
+                                 streamedDisplay: DisplayID? = nil, computerConfig: AppConfig? = nil) {
+        if controllers.isEmpty, incoming.isEmpty, holdComputer(owner: owner, config: computerConfig) { return }
+        if let owner, controllers.count == 1, let name = controllers.first, computerConfig != nil,
+           incoming.count == 1, let wish = incoming.first, !wish.behavior.touch {
+            let next = Computer(identity: Workspace(owner: owner, controller: name, id: wish.id), wish: wish)
+            if workspace != nil { endWorkspace() }
+            if computer != next { resetComputer() }
+            computer = next
+            missingSince = nil
+            state.suspended = false
+            setWishes(incoming)
+            return
+        }
+        resetComputer()
         guard controllers.count == 1, let owner, let name = controllers.first else {
             state.suspended = workspace != nil
             if !state.clearing, let workspace, suspended?.confirmed != false, let desk = desks[workspace.id], !desk.invalidated {
@@ -492,9 +560,15 @@ public final class DeskSet {
 
     /// 电脑屏资源库里的「还原」：把 Snug 挪过来的这个窗口放回原处
     public func putBack(_ window: WindowKey, on id: ScreenID) {
-        guard let desk = desks[id], desk.state.brought.contains(window) else { return }
+        guard !state.suspended, !state.clearing, let desk = desks[id], desk.wanted,
+              desk.state.brought.contains(window) else { return }
+        let generation = workspaceGeneration
         let ticket = desk.begin(.puttingBack)
-        lane.run { await desk.perform(ticket) { await desk.putBackBrought(window) } }
+        lane.run {
+            guard generation == self.workspaceGeneration, self.desks[id] === desk, desk.wanted,
+                  !self.state.suspended, !self.state.clearing, self.mayOperate() else { return desk.cancel(ticket) }
+            await desk.perform(ticket) { await desk.putBackBrought(window) }
+        }
     }
 
     /// 字大 / 字小一级，并记到这个 App 名下。到了上下限什么都不做（界面上那个按钮已经点不了）
@@ -583,7 +657,9 @@ public final class DeskSet {
                 }
                 await desk.matchWidth()
             }
-            if await self.windows.look(window.key)?.fullScreen == true { await self.windows.setFullScreen(window.key, false) }
+            let fullScreen = await self.windows.look(window.key)?.fullScreen == true
+            guard generation == self.workspaceGeneration else { return }
+            if fullScreen { await self.windows.setFullScreen(window.key, false) }
             // 飞书、微信点关闭只是把窗口藏起来：在屏上的窗口按完关闭不在屏上了，也算关上
             let wasShown = await self.windows.isShown(window.key)
             guard generation == self.workspaceGeneration else { return }
@@ -863,7 +939,9 @@ public final class DeskSet {
 
     /// 退出前：放回窗口、撤掉所有屏，做完才返回
     public func shutdown() async {
+        resetComputer()
         wishes = []
+        state.retiring = Set(desks.keys)
         for desk in desks.values { desk.wanted = false }
         await lane.run { await self.reconcile() }.value
     }

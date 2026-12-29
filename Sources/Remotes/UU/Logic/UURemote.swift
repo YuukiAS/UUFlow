@@ -10,5 +10,7 @@ package enum UURemote {
 
     /// 交给核心的身份：日志名「UU」让日志和抽出适配层之前逐字一样
     package static let identity = RemoteIdentity(logName: "UU", displayName: "UU远程", bundleIDs: [bundleID],
-                                                injector: InjectedEventSource(executableName: serverProcess))
+                                                injector: InjectedEventSource(executableName: serverProcess),
+                                                displayRule: RemoteDisplayRule(vendor: 0x5544, products: [0x5201, 0x5202],
+                                                                               numberedPrefix: "UU远程 "))
 }

@@ -49,7 +49,8 @@ case .probeScreens(let screens):
     app.run()
 case .setMode(let display, let target):
     Log.setSink(FileLogSink(url: SnugPaths.standard.logFile, processTag: "帮手"))
-    let outcome = DisplayMode.apply(target, to: display)
+    let rules = MainActor.assumeIsolated { Remotes.displayRules }
+    let outcome = DisplayMode.apply(target, to: display, excluding: rules)
     Log.info("切屏幕 #\(display) 到 \(target)：\(outcome)")
     Log.flush()
     exit(outcome == .switched ? 0 : 1)

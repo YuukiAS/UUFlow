@@ -27,7 +27,12 @@ public final class VirtualDisplayService: VirtualDisplays {
     /// 帮手进程：就是 Snug 自己，带 --set-mode / --restore-mode 运行
     private let helper: URL
 
-    public init(helper: URL) { self.helper = helper }
+    private let displayRules: [RemoteDisplayRule]
+
+    public init(helper: URL, excluding displayRules: [RemoteDisplayRule]) {
+        self.helper = helper
+        self.displayRules = displayRules
+    }
 
     public func create(_ spec: ScreenSpec, _ fit: ScreenFit, online: (DisplayID) -> Void = { _ in }) async throws -> (display: DisplayID, adjusted: Bool) {
         var madeAny = false
@@ -149,16 +154,29 @@ public final class VirtualDisplayService: VirtualDisplays {
     public func otherDisplays() -> [OtherDisplay] {
         (Screens.standalone() ?? []).filter { displays[$0] == nil }.compactMap { id in
             DisplayMode.current(id).map { OtherDisplay(id: id, name: Screens.name(of: id), mode: $0, bounds: CGDisplayBounds(id),
-                                                  asleep: CGDisplayIsAsleep(id) != 0) }
+                                                  asleep: CGDisplayIsAsleep(id) != 0,
+                                                  vendor: CGDisplayVendorNumber(id), product: CGDisplayModelNumber(id),
+                                                  serial: CGDisplaySerialNumber(id), excluding: displayRules) }
         }
     }
 
     /// 成功时帮手自己记一行（「[帮手] 切屏幕 …：已切换」）
-    public func setMode(_ id: DisplayID, _ mode: ScreenMode, permanently: Bool) async {
-        let status = await runHelper(id, .exact(mode, permanently: permanently))
+    public func setMode(_ display: OtherDisplay, _ mode: ScreenMode, permanently: Bool) async -> Bool {
+        let id = display.id
+        guard otherDisplays().contains(where: { $0.id == id && !$0.asleep && $0.matches(display) }) else {
+            Log.warn("屏幕身份或在线状态已变化，跳过模式写入")
+            return false
+        }
+        let status = await runHelper(id, .exact(mode, permanently: permanently), hardware: display.hardware)
         if status != 0 {
             Log.warn("「\(Screens.name(of: id))」设不回 \(mode)（帮手退出码 \(status.map(String.init) ?? "启动失败")），现在 \(DisplayMode.describe(id))")
+            return false
         }
+        let verified = await poll(timeout: Self.screenUpdateTimeout, every: 0.1) {
+            OtherDisplay.Hardware.current(id) == display.hardware && DisplayMode.current(id)?.isSame(as: mode) == true
+        }
+        if !verified { Log.warn("屏幕模式写入后未能核实") }
+        return verified
     }
 
     // MARK: 内部
@@ -217,10 +235,13 @@ public final class VirtualDisplayService: VirtualDisplays {
 
     /// 起帮手进程切模式，等它退出；返回退出码，起不来返回 nil。
     /// 最多等 helperTimeout：帮手卡在屏幕配置里不退出，就结束它（换档本来就是尽力而为），不能让建屏和整条调度队一直等
-    private func runHelper(_ id: DisplayID, _ target: ModeTarget) async -> Int32? {
+    private func runHelper(_ id: DisplayID, _ target: ModeTarget, hardware: OtherDisplay.Hardware? = nil) async -> Int32? {
         let process = Process()
         process.executableURL = helper
         process.arguments = target.arguments(display: id)
+        var environment = ProcessInfo.processInfo.environment
+        environment[OtherDisplay.Hardware.environmentKey] = (hardware ?? .current(id)).token
+        process.environment = environment
         return await withCheckedContinuation { continuation in
             process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
             do {

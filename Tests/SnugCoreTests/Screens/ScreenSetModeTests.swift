@@ -14,6 +14,145 @@ private let builtIn = ScreenMode(ioModeID: 54, width: 1512, height: 982, pixelWi
 @Suite("加屏、撤屏不动别的屏 ScreenSet")
 @MainActor
 struct ScreenSetModeTests {
+    @Test func failedRestoreDoesNotLoop() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        await rig.ready()
+        rig.displays.onRetire = { [unowned d = rig.displays] in d.others[1] = redmi30 }
+        rig.displays.modeFails = true
+        rig.desk.setWanted(false)
+        await rig.set.idle()
+        for _ in 0..<5 {
+            rig.set.settleDisplays()
+            await rig.set.idle()
+        }
+        #expect(rig.journal.all.filter { $0.hasSuffix("永久") }.count == 2)
+        #expect(rig.displays.others[1] == redmi30)
+    }
+
+    @Test func reusedPhysicalDisplayNumberDoesNotAuthorizeModeWrite() async throws {
+        let rig = try Rig()
+        rig.displays.others[1] = redmi60
+        rig.set.setRemote(true)
+        await rig.ready()
+        rig.displays.onRetire = { [unowned d = rig.displays] in
+            d.otherNames[1] = "示例远控 2"
+            d.others[1] = hp
+        }
+        rig.desk.dismissScreen()
+        await rig.set.idle()
+        rig.set.setRemote(false)
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == hp)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("mode ") })
+    }
+
+    @Test func physicalPanelChangesIDDuringFinalRetirement() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        rig.displays.otherNames = [1: "DELL"]
+        await rig.ready()
+        rig.displays.onRetire = { [unowned d = rig.displays] in
+            d.others = [1: hp, 7: redmi30]
+            d.otherNames = [1: "HP", 7: "DELL"]
+        }
+        rig.desk.setWanted(false)
+        await rig.set.idle()
+        #expect(rig.displays.others == [1: hp, 7: redmi60])
+    }
+
+    @Test func mainScreenHonorsOnlyMatchedIdleModes() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        rig.desk.setRemote(false)
+        rig.displays.others = [1: redmi30, 2: redmi30]
+        rig.displays.onCreate = { [unowned d = rig.displays] in d.others[2] = redmi60 }
+        rig.desk.setRemote(true)
+        var wish = rig.desk.wish
+        wish.behavior = .computer
+        wish.main = true
+        rig.set.setWishes([wish])
+        await rig.set.idle()
+        #expect(rig.displays.others == [1: redmi60, 2: redmi60])
+        #expect(!rig.journal.all.contains { $0.hasPrefix("mode 2 ") })
+    }
+
+    @Test func swappedDisplayIDNeverReceivesSomeoneElsesMode() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        rig.displays.otherNames = [1: "DELL"]
+        rig.desk.setRemote(true)
+        await rig.ready()
+        rig.desk.dismissScreen()
+        await rig.desk.idle()
+        rig.journal.clear()
+        rig.displays.others = [1: hp, 7: redmi30]
+        rig.displays.otherNames = [1: "HP", 7: "DELL"]
+        rig.set.setRemote(false)
+        await rig.set.idle()
+        #expect(rig.displays.others == [1: hp, 7: redmi60])
+    }
+
+    @Test func duplicateNamesCannotShareTheLastRemainingPanel() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60, 2: hp]
+        rig.displays.otherNames = [1: "D", 2: "D"]
+        rig.desk.setRemote(true)
+        await rig.ready()
+        rig.desk.dismissScreen()
+        await rig.desk.idle()
+        rig.journal.clear()
+        rig.displays.others = [2: hp]
+        rig.set.setRemote(false)
+        await rig.set.idle()
+        rig.set.settleDisplays()
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains { $0.contains("2560x1440") })
+        #expect(rig.displays.others == [2: hp])
+    }
+
+    @Test(arguments: [true, false])
+    func failedPermanentWriteStaysPendingWithBoundedRetry(duringRemote: Bool) async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        rig.desk.setRemote(duringRemote)
+        await rig.ready()
+        rig.displays.onRetire = { [unowned d = rig.displays] in d.others[1] = redmi30 }
+        rig.displays.modeFails = true
+        rig.desk.setWanted(false)
+        await rig.set.idle()
+        rig.set.setRemote(false)
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == redmi30)
+        rig.displays.modeFails = false
+        rig.set.settleDisplays()
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == redmi60)
+        #expect(rig.journal.all.filter { $0.hasSuffix("永久") }.count == 2)
+    }
+
+    @Test func remoteDisplaysKeepTheirOwnModesAndStillTrackWindowPositions() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60, 2: hp, 3: hp]
+        rig.displays.otherNames = [1: "DELL", 2: "示例远控 1", 3: "示例远控 2"]
+        let area = CGRect(x: 0, y: 0, width: 1500, height: 900)
+        rig.displays.otherBounds[3] = area
+        rig.set.setRemote(true)
+        await rig.ready()
+        rig.displays.onRetire = { [unowned d = rig.displays] in
+            d.others = [1: redmi30, 2: redmi30, 3: redmi30]
+            d.otherBounds[3] = area.offsetBy(dx: 100, dy: 0)
+        }
+        rig.desk.dismissScreen()
+        await rig.set.idle()
+        #expect(rig.displays.others == [1: redmi60, 2: redmi30, 3: redmi30])
+        #expect(rig.windows.window(finder.key)?.frame == finderHome.offsetBy(dx: 100, dy: 0))
+        rig.set.setRemote(false)
+        await rig.set.idle()
+        #expect(rig.journal.all.filter { $0.hasPrefix("mode ") }.count == 2)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("mode 2 ") || $0.hasPrefix("mode 3 ") })
+    }
+
     @Test("远程结束后撤屏，macOS 把别的屏拨回它给这组屏幕记的模式（远程期间临时改的 30Hz）：先设回撤屏前的样子、连永久配置一起写，再放回窗口；没被拨动的不碰")
     func retireKeepsOtherModes() async throws {
         let rig = try Rig()

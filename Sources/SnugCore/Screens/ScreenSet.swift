@@ -74,7 +74,24 @@ public final class ScreenSet {
     /// 远程结束后只能把这里记下的原模式写回永久配置，不能拿结束时碰巧读到的临时模式当新基线。
     /// 同一块屏一轮远程只认最早一份，后续拓扑抖动不能覆盖用户原来的设置。
     /// nil 表示这轮远程还没撤过屏；空字典表示第一次撤屏时没有可安全记录的物理屏，后续抖动也不能改记临时屏。
-    private var persistOwed: [DisplayID: OtherDisplay]?
+    private struct PendingMode {
+        let original: OtherDisplay
+        let allowRenumber: Bool
+        var attempts = 0
+
+        init(_ original: OtherDisplay, among displays: [OtherDisplay]) {
+            self.original = original
+            allowRenumber = displays.filter { $0.matches(original) }.count == 1
+        }
+
+        func match(in current: [OtherDisplay]) -> OtherDisplay? {
+            let candidates = current.filter { $0.matches(original) }
+            if let same = candidates.first(where: { $0.id == original.id }) { return same }
+            return allowRenumber && candidates.count == 1 ? candidates.first : nil
+        }
+    }
+
+    private var persistOwed: [DisplayID: PendingMode]?
     /// 没有远程、也没有 Snug 屏时，物理屏最后一次稳定的样子。远控可能在 Snug 认出连接前先改物理屏模式；
     /// 会话屏临时接管主屏时，以这份空闲基线恢复，不能把连入后的临时模式当作用户设置。
     private var idleDisplays: [DisplayID: OtherDisplay] = [:]
@@ -186,11 +203,14 @@ public final class ScreenSet {
         // 只设回本次登录，磁盘上那组屏幕记的还是旧模式（实测），所以连永久配置一起写回。
         // 加屏、远程中撤屏，之前可能是远程用的临时模式：只设回本次登录，远程结束后再写永久配置
         if !retire.isEmpty, remote, persistOwed == nil {
-            persistOwed = Dictionary(uniqueKeysWithValues: before.others.map { ($0.id, $0) })
+            persistOwed = Dictionary(uniqueKeysWithValues: before.others.filter(\.allowsModeRestore).map {
+                ($0.id, PendingMode($0, among: before.others))
+            })
         }
         // 远程软件可能在 Snug 认出控制端之前，先把物理主屏拨到推流用的临时模式。会话屏要接管主屏时，
         // 模式按连入前持续记录的空闲基线恢复；窗口位置仍按这次加屏前的真实位置善后。
-        let restoreModes = create.contains(where: \.main) ? useIdleModes(in: &before) : true
+        let restoreModes = create.contains(where: \.main) ? useIdleModes(in: &before)
+            : Set(before.others.filter(\.allowsModeRestore).map(\.id))
         let batch = Retiring(displays: gone, before: before, permanently: create.isEmpty && !remote,
                              restoreModes: restoreModes)
         let pending = retiring.map { $0.joined(batch) } ?? batch
@@ -260,7 +280,7 @@ public final class ScreenSet {
         var displays: [DisplayID]
         var before: Surroundings
         var permanently: Bool
-        var restoreModes: Bool
+        var restoreModes: Set<DisplayID>
 
         /// 上一批还没下线又撤了一批：一起等，都下线了按第一批之前的样子放回（屏没下线前系统不挪窗口，显示器睡着时也没人动）；
         /// 后一批撤掉的屏上的窗口不在后一份里，交给系统
@@ -269,7 +289,7 @@ public final class ScreenSet {
             before.windows = before.windows.filter { later.before.windows[$0.key] != nil }
             return Retiring(displays: displays + later.displays, before: before,
                             permanently: permanently && later.permanently,
-                            restoreModes: restoreModes && later.restoreModes)
+                            restoreModes: restoreModes.intersection(later.restoreModes))
         }
     }
 
@@ -282,14 +302,14 @@ public final class ScreenSet {
     }
 
     /// 把加屏前读到的远控临时模式换成最后一次空闲基线；位置仍保留加屏前的真实值，供窗口善后。
-    /// 显示编号重排时只在名称唯一时接续；本轮新接入、没有基线的屏保持现状，不猜。
-    private func useIdleModes(in before: inout Surroundings) -> Bool {
-        guard !idleDisplays.isEmpty else { return false }
-        var matched = false
+    /// 只恢复逐一核对过的屏。新接入的屏保留坐标，不借用别的屏的恢复资格。
+    private func useIdleModes(in before: inout Surroundings) -> Set<DisplayID> {
+        var matched = Set<DisplayID>()
         before.others = before.others.map { current in
-            let sameName = current.name.isEmpty ? [] : idleDisplays.values.filter { $0.name == current.name }
-            guard let idle = idleDisplays[current.id] ?? (sameName.count == 1 ? sameName[0] : nil) else { return current }
-            matched = true
+            guard current.allowsModeRestore else { return current }
+            let identity = PendingMode(current, among: before.others)
+            guard let idle = identity.match(in: Array(idleDisplays.values)) else { return current }
+            matched.insert(current.id)
             var restored = current
             restored.mode = idle.mode
             return restored
@@ -300,23 +320,42 @@ public final class ScreenSet {
     /// 屏幕组合换完（新屏上线、旧屏下线）后放回：先设回被拨动的屏（模式连分辨率一起变时会再挪窗口），
     /// 等系统挪完，再放回被挪动的窗口。这期间拔掉、新接上的屏不碰
     private func settle(_ before: Surroundings, after change: String, permanently: Bool,
-                        restoreModes: Bool = true, overlap: TimeInterval = 0) async {
+                        restoreModes: Set<DisplayID>, overlap: TimeInterval = 0) async {
         let revision = topologyRevision
         await timeline.sleep(Self.topologySettle - overlap)
         if overlap > 0 && revision != topologyRevision { await timeline.sleep(Self.topologySettle) }
-        let now = Dictionary(displays.otherDisplays().map { ($0.id, $0.mode) }, uniquingKeysWith: { first, _ in first })
-        let drifted = restoreModes ? before.others.compactMap { was in
-            now[was.id].flatMap { $0.isSame(as: was.mode) ? nil : (was, $0) }
-        } : []
+        let now = displays.otherDisplays()
+        let drifted: [(OtherDisplay, OtherDisplay)] = before.others.compactMap { was in
+            guard restoreModes.contains(was.id),
+                  let current = PendingMode(was, among: before.others).match(in: now),
+                  !current.mode.isSame(as: was.mode) else { return nil }
+            return (was, current)
+        }
         if !drifted.isEmpty {
-            let detail = drifted.map { was, now in "\(was.name) \(was.mode) → \(now)" }.joined(separator: "、")
+            let detail = drifted.map { was, now in "\(was.name) \(was.mode) → \(now.mode)" }.joined(separator: "、")
             Log.info("\(change)时 macOS 把别的屏拨成了它给这组屏幕记的模式（\(detail)），设回\(change)前的样子")
             onTopologyChange?()
-            for (was, _) in drifted { await displays.setMode(was.id, was.mode, permanently: permanently) }
+            for (was, current) in drifted {
+                let applied = await displays.setMode(current, was.mode, permanently: permanently)
+                if !applied, permanently, persistOwed?[was.id] == nil {
+                    var pending = PendingMode(was, among: before.others)
+                    pending.attempts = 1
+                    if persistOwed == nil { persistOwed = [:] }
+                    persistOwed?[was.id] = pending
+                }
+            }
             await timeline.sleep(Self.topologySettle)
         }
         var was = Dictionary(before.others.map { ($0.id, $0.bounds) }, uniquingKeysWith: { first, _ in first })
-        var at = Dictionary(displays.otherDisplays().map { ($0.id, $0.bounds) }, uniquingKeysWith: { first, _ in first })
+        let after = displays.otherDisplays()
+        var at: [DisplayID: CGRect] = [:]
+        for old in before.others {
+            if old.allowsModeRestore {
+                at[old.id] = PendingMode(old, among: before.others).match(in: after)?.bounds
+            } else {
+                at[old.id] = after.first { $0.id == old.id && $0.hardware == old.hardware && $0.name == old.name }?.bounds
+            }
+        }
         for (display, bounds) in before.snug {
             was[display] = bounds
             at[display] = displays.bounds(display)
@@ -349,7 +388,7 @@ public final class ScreenSet {
     /// 远程在不在进行（会话层的结论）。远程结束后，远程中撤屏留下的永久配置要重写（settleDisplays）
     func setRemote(_ on: Bool) -> Bool {
         if !on, live.isEmpty {
-            let current = displays.otherDisplays()
+            let current = displays.otherDisplays().filter(\.allowsModeRestore)
             if !current.isEmpty {
                 idleDisplays = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             }
@@ -375,19 +414,18 @@ public final class ScreenSet {
                          restoreModes: r.restoreModes)
         }
         guard var owed = persistOwed, !owed.isEmpty, !remote, live.keys.allSatisfy(isResident) else { return }
-        let others = displays.otherDisplays()
-        var ready: [(owedID: DisplayID, currentID: DisplayID, original: OtherDisplay)] = []
-        for (id, original) in owed.sorted(by: { $0.key < $1.key }) {
-            let sameID = others.first { $0.id == id }
-            let sameName = original.name.isEmpty ? [] : others.filter { $0.name == original.name }
-            guard let current = sameID ?? (sameName.count == 1 ? sameName[0] : nil), !current.asleep else { continue }
-            ready.append((id, current.id, original))
-        }
-        guard !ready.isEmpty else { return }
-        Log.info("远程中撤过屏，远程结束后把撤屏前记下的模式写回永久配置：\(ready.map { "\($0.original.name) \($0.original.mode)" }.joined(separator: "、"))")
-        for item in ready {
-            await displays.setMode(item.currentID, item.original.mode, permanently: true)
-            owed[item.owedID] = nil
+        for (id, pending) in owed.sorted(by: { $0.key < $1.key }) {
+            guard !remote else { break }
+            guard let current = pending.match(in: displays.otherDisplays()), !current.asleep else { continue }
+            Log.info("远程结束后恢复原屏模式：\(current.name) \(pending.original.mode)")
+            if await displays.setMode(current, pending.original.mode, permanently: true) {
+                owed[id] = nil
+            } else if pending.attempts == 0 {
+                owed[id]?.attempts = 1
+            } else {
+                Log.warn("原屏模式两次未能核实，停止自动写入")
+                owed[id] = nil
+            }
         }
         persistOwed = owed.isEmpty ? nil : owed
     }

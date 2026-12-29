@@ -560,6 +560,7 @@ public final class Desk {
     private func bring(_ window: WindowInfo, from handover: Handover?) async {
         guard let area = screens.windowArea(id, withHomeBar: false) else { return state.notice = .screenNotReady }
         guard var look = await windows.look(window.key) else { return state.notice = await env.unreachable(window) }
+        guard stillSelected else { return }
         let kept = handover?.record ?? brought[window.key]
         var record = kept ?? PlacedRecord(
             window: window.key, app: window.app, label: window.label, original: env.originalFrame(look.frame),
@@ -567,7 +568,10 @@ public final class Desk {
         guard write(record) else { return state.notice = .recordUnwritable }
         handover?.release()
         brought[window.key] = record
-        if look.minimized { await windows.setMinimized(window.key, false) }
+        if look.minimized {
+            await windows.setMinimized(window.key, false)
+            guard stillSelected else { brought[window.key] = await putBack(record); return }
+        }
         if look.fullScreen {
             await windows.setFullScreen(window.key, false)
             look = await windows.look(window.key) ?? look
@@ -578,12 +582,14 @@ public final class Desk {
                 brought[window.key] = record
             }
         }
+        guard stillSelected else { brought[window.key] = await putBack(record); return }
         guard let got = await windows.move(window.key, to: area.centered(look.frame.size)) else {
             let notice = await env.unreachable(window)
             Log.warn("\(window.label) 挪不到屏（\(id)）上（\(Self.reason(notice, gone: "刚关了"))），按账放回")
             brought[window.key] = await putBack(record)
             return state.notice = notice
         }
+        guard stillSelected else { brought[window.key] = await putBack(record); return }
         await windows.focus(window.key)
         Log.info("\(window.label) 挪到屏（\(id)）：原位 \(record.original.short)，现在 \(got.short)")
     }

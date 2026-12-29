@@ -2,6 +2,24 @@
 // 适配器每拍交一份中性的观测；连接判定、会话、建屏、手势翻译都在核心，各家共用
 import Foundation
 
+/// 远控自己的虚拟屏只参与坐标换算。名称兜底只能减少写入范围。
+public struct RemoteDisplayRule: Equatable, Sendable {
+    private let vendor: UInt32
+    private let products: Set<UInt32>
+    private let prefix: String
+
+    public init(vendor: UInt32, products: Set<UInt32>, numberedPrefix: String) {
+        self.vendor = vendor
+        self.products = products
+        self.prefix = numberedPrefix
+    }
+
+    public func matches(vendor: UInt32, product: UInt32, name: String = "") -> Bool {
+        if vendor == self.vendor && products.contains(product) { return true }
+        return !prefix.isEmpty && name.hasPrefix(prefix) && UInt32(name.dropFirst(prefix.count)) != nil
+    }
+}
+
 /// 一家远控的身份
 public struct RemoteIdentity: Equatable, Sendable {
     /// 写进日志和命令行参数的名字（「检测到 UU 连入」）。日志措辞靠它保持不变，自检也按它认
@@ -13,7 +31,11 @@ public struct RemoteIdentity: Equatable, Sendable {
     /// 被远程时注入鼠标事件的进程：手势翻译只接管它发来的
     public let injector: InjectedEventSource
 
-    public init(logName: String, displayName: String, bundleIDs: Set<String>, injector: InjectedEventSource) {
+    public let displayRule: RemoteDisplayRule?
+
+    public init(logName: String, displayName: String, bundleIDs: Set<String>, injector: InjectedEventSource,
+                displayRule: RemoteDisplayRule? = nil) {
+        self.displayRule = displayRule
         self.logName = logName
         self.displayName = displayName
         self.bundleIDs = bundleIDs

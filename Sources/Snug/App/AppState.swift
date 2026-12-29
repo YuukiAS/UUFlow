@@ -91,7 +91,10 @@ final class AppState {
     /// 菜单栏「App 资源库」能往哪些屏放：就绪的电脑屏，按屏幕列表的顺序。手机、平板屏有自己的面板，
     /// Mac 样式的窗口开在它们上面也放不下
     var libraryScreens: [ScreenID] {
-        config.screens.map(\.id).filter { id in desks.desks[id].map { $0.display != nil && !$0.behavior.touch } == true }
+        guard !desks.suspended, !desks.clearing else { return [] }
+        return config.screens.map(\.id).filter { id in
+            !desks.retiring.contains(id) && desks.desks[id].map { $0.display != nil && !$0.behavior.touch } == true
+        }
     }
 
     struct TouchMenuTarget: Equatable {

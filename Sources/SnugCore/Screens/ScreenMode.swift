@@ -76,7 +76,41 @@ public struct OtherDisplay: Equatable, Sendable {
     /// 睡着了（Mac 锁屏后几秒显示器就睡）：这时改不了模式
     public var asleep: Bool
 
-    public init(id: DisplayID, name: String, mode: ScreenMode, bounds: CGRect, asleep: Bool = false) {
+    /// UU 的虚拟屏仍参与窗口坐标换算，但模式由创建它的远控管理。
+    public let allowsModeRestore: Bool
+
+    package let hardware: Hardware
+    package struct Hardware: Equatable, Sendable {
+        package let vendor: UInt32
+        package let product: UInt32
+        package let serial: UInt32
+
+        package init(vendor: UInt32, product: UInt32, serial: UInt32) {
+            self.vendor = vendor
+            self.product = product
+            self.serial = serial
+        }
+
+        package func allows(_ target: ModeTarget, excluding rules: [RemoteDisplayRule]) -> Bool {
+            guard !rules.contains(where: { $0.matches(vendor: vendor, product: product) }) else { return false }
+            let own = vendor == ScreenSpec.vendorID &&
+                (product == ScreenSpec.portraitProductID || product == ScreenSpec.landscapeProductID)
+            switch target {
+            case .hiDPI: return own
+            case .exact: return !own
+            }
+        }
+    }
+
+    package func matches(_ other: OtherDisplay) -> Bool {
+        allowsModeRestore && other.allowsModeRestore && hardware == other.hardware &&
+            (hardware.serial != 0 || (!name.isEmpty && name == other.name))
+    }
+
+    public init(id: DisplayID, name: String, mode: ScreenMode, bounds: CGRect, asleep: Bool = false,
+                vendor: UInt32 = 0, product: UInt32 = 0, serial: UInt32 = 0, excluding rules: [RemoteDisplayRule] = []) {
+        hardware = Hardware(vendor: vendor, product: product, serial: serial)
+        allowsModeRestore = !rules.contains { $0.matches(vendor: vendor, product: product, name: name) }
         self.id = id
         self.name = name
         self.mode = mode

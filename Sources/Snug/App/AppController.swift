@@ -71,7 +71,7 @@ final class AppController: Sendable {
         let helper = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         let windows = WindowService()
         let apps = AppService()
-        desks = DeskSet(displays: VirtualDisplayService(helper: helper), windows: windows, apps: apps,
+        desks = DeskSet(displays: VirtualDisplayService(helper: helper, excluding: Remotes.displayRules), windows: windows, apps: apps,
                         arrangement: DisplayArrangementService(), paths: paths, defaultZoom: store.config.zoomSteps)
         catalog = AppCatalog(apps: apps, windows: windows, excluding: Set(remotes.flatMap(\.identity.bundleIDs)))
         touch = TouchTap(injectors: remotes.map(\.identity.injector))
@@ -297,7 +297,8 @@ final class AppController: Sendable {
             desks.setWishes(wishes)
         } else {
             desks.setSessionWishes(wishes, owner: session.owner?.logName, controllers: controllers,
-                                   streamedDisplay: session.tracked?.observation.streamedDisplay)
+                                   streamedDisplay: session.tracked?.observation.streamedDisplay,
+                                   computerConfig: session.isConnected && state.accessibilityTrusted ? store.config : nil)
         }
     }
 

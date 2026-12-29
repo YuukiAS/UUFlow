@@ -24,6 +24,8 @@ enum Remotes {
         Entry(adapter: UURemoteAdapter.self, dump: UUDump.run, check: UUCheckRun.run(hours:)),
     ]
 
+    static var displayRules: [RemoteDisplayRule] { all.compactMap(\.identity.displayRule) }
+
     static var names: [String] { all.map(\.name) }
 
     static func dump(_ name: String) -> Int32 {

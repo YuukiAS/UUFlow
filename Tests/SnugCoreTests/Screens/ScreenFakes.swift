@@ -42,6 +42,8 @@ final class FakeDisplays: VirtualDisplays {
     var others: [DisplayID: ScreenMode] = [:]
     /// 别的屏此刻在哪（全局坐标）。在 onCreate / onRetire 里改它，模拟 macOS 给 Snug 的屏让地方时挪了别的屏
     var otherBounds: [DisplayID: CGRect] = [:]
+    var otherNames: [DisplayID: String] = [:]
+    static let remoteDisplay = RemoteDisplayRule(vendor: 123, products: [9, 10], numberedPrefix: "示例远控 ")
     /// Snug 的屏被系统挪开了多少。在 onCreate / onRetire 里改它，模拟加撤屏时 macOS 连 Snug 的屏一起挪
     var nudged: [DisplayID: CGVector] = [:]
     /// 设模式不成（帮手失败）：屏还是被拨动后的模式
@@ -150,13 +152,16 @@ final class FakeDisplays: VirtualDisplays {
     func mainArea() -> CGRect? { mainOn.flatMap(bounds) ?? Self.main }
 
     func otherDisplays() -> [OtherDisplay] {
-        others.sorted { $0.key < $1.key }.map { OtherDisplay(id: $0.key, name: "屏 \($0.key)", mode: $0.value, bounds: otherBounds[$0.key] ?? .zero, asleep: asleep.contains($0.key)) }
+        others.sorted { $0.key < $1.key }.map { OtherDisplay(id: $0.key, name: otherNames[$0.key] ?? "屏 \($0.key)", mode: $0.value, bounds: otherBounds[$0.key] ?? .zero, asleep: asleep.contains($0.key), excluding: [Self.remoteDisplay]) }
     }
 
-    func setMode(_ id: DisplayID, _ mode: ScreenMode, permanently: Bool) async {
+    func setMode(_ display: OtherDisplay, _ mode: ScreenMode, permanently: Bool) async -> Bool {
+        let id = display.id
+        guard otherDisplays().contains(where: { $0.id == id && $0.matches(display) }) else { return false }
         journal.add("mode \(id) \(mode)\(permanently ? " 永久" : "")")
-        guard !modeFails, others[id] != nil else { return }
+        guard !modeFails, others[id] != nil else { return false }
         others[id] = mode
+        return true
     }
 }
 
@@ -341,7 +346,10 @@ final class FakeWindows: WindowControl {
         return CGRect(x: w.frame.minX + 8, y: w.frame.minY + 8, width: 14, height: 14)
     }
 
+    let beforeLook = Locked<(@MainActor @Sendable () -> Void)?>(nil)
     func look(_ window: WindowKey) async -> WindowLook? {
+        let hook = beforeLook.withLock { $0 }
+        await hook?()
         guard reachable, let w = self.window(window) else { return nil }
         return WindowLook(frame: w.frame, fullScreen: w.fullScreen, minimized: w.minimized)
     }

@@ -52,6 +52,7 @@ struct LibraryView: View {
             .navigationSubtitle(targetName.map { "放到「\($0)」" } ?? "电脑屏都不在")
         }
         .searchable(text: $model.query, placement: .toolbar, prompt: "搜索")
+        .disabled(model.target.map { state.libraryScreens.contains($0) } != true)
         .frame(minWidth: MacTokens.Size.LibraryWindow.width, minHeight: MacTokens.Size.LibraryWindow.height)
     }
 
@@ -247,15 +248,15 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     private func makeWindow() -> NSWindow {
         let view = LibraryView(state: state, catalog: catalog, model: model,
                                place: { [weak self] window in
-                                   guard let self, let target = model.target else { return }
+                                   guard let self, let target = model.target, state.libraryScreens.contains(target) else { return }
                                    intents(target).pull(window)
                                },
                                putBack: { [weak self] window in
-                                   guard let self, let target = model.target else { return }
+                                   guard let self, let target = model.target, state.libraryScreens.contains(target) else { return }
                                    intents(target).putBack(window.key)
                                },
                                open: { [weak self] app in
-                                   guard let self, let target = model.target else { return }
+                                   guard let self, let target = model.target, state.libraryScreens.contains(target) else { return }
                                    intents(target).open(app)
                                })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
@@ -282,15 +283,20 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     /// 还在（常驻的主屏远程结束也还在）就看要不要资源库的数据：手机在看这块屏（AppState.watching）、窗口没最小化才要，
     /// 不然不为它刷
     private func update() {
-        guard let target = model.target, state.desks.desks[target]?.display != nil else {
+        guard let target = model.target, let desk = state.desks.desks[target], !desk.behavior.touch,
+              desk.display != nil, !state.desks.retiring.contains(target) else {
             Log.info("App 资源库要放的那块屏（\(model.target.map { "\($0)" } ?? "没有")）撤掉了，关掉资源库窗口")
             generation += 1
             // 不在观察登记里关：关窗口会当场回调 windowWillClose
-            DispatchQueue.main.async { [weak self] in self?.window?.close() }
+            let closing = generation
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == closing else { return }
+                window?.close()
+            }
             return
         }
         let source = model.source
-        if state.watching(target), window?.isMiniaturized == false {
+        if state.libraryScreens.contains(target), state.watching(target), window?.isMiniaturized == false {
             // 这块屏正在放窗口、打开 App：同屏上的面板，这时不为它刷（和搬窗口排同一条队）
             catalog.want(Self.owner, busy: state.desks.desks[target]?.work != nil, spots: source == .running)
         } else {

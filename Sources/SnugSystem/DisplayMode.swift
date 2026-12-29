@@ -2,7 +2,18 @@
 // 主程序不亲自切模式：亲自切过模式的进程，这块虚拟屏释放后要拖 40 秒以上才下线（两次实测）；
 // 交给短命的帮手进程（Snug --set-mode / --restore-mode）切完就退出，释放照样 0.1 秒下线
 import CoreGraphics
+import Foundation
 import SnugCore
+
+extension OtherDisplay.Hardware {
+    static func current(_ id: DisplayID) -> Self {
+        Self(vendor: CGDisplayVendorNumber(id), product: CGDisplayModelNumber(id), serial: CGDisplaySerialNumber(id))
+    }
+
+    // 只供这一次子进程核对，不将设备序列号写入参数、日志或配置。
+    static let environmentKey = "SNUG_EXPECTED_DISPLAY"
+    var token: String { "\(vendor)-\(product)-\(serial)" }
+}
 
 public enum DisplayMode {
     public enum Outcome: Equatable, CustomStringConvertible {
@@ -62,8 +73,12 @@ public enum DisplayMode {
 
     /// 帮手进程里调用：把屏切到 target。Snug 的屏换档只对本次登录生效；设回别的屏按 target 要求，
     /// 连永久配置时写的是 WindowServer 的永久配置（屏幕组合一变，它会把套用来的旧模式存进去：日志「Saving configuration: session, permanent store」）
-    public static func apply(_ target: ModeTarget, to id: DisplayID) -> Outcome {
-        guard let mode = find(target, on: id) else { return .unavailable }
+    public static func apply(_ target: ModeTarget, to id: DisplayID, excluding rules: [RemoteDisplayRule]) -> Outcome {
+        // 排队和启动帮手期间可能重排屏号，提交配置前再核实一次。
+        let hardware = OtherDisplay.Hardware.current(id)
+        let expected = ProcessInfo.processInfo.environment[OtherDisplay.Hardware.environmentKey]
+        guard hardware.allows(target, excluding: rules), expected == nil || expected == hardware.token,
+              let mode = find(target, on: id) else { return .unavailable }
         let scope: CGConfigureOption = switch target {
         case .hiDPI: .forSession
         case .exact(_, let permanently): permanently ? .permanently : .forSession
@@ -71,6 +86,10 @@ public enum DisplayMode {
         var config: CGDisplayConfigRef?
         let begin = CGBeginDisplayConfiguration(&config)
         guard begin == .success else { return .failed(begin) }
+        guard OtherDisplay.Hardware.current(id) == hardware, CGDisplayMirrorsDisplay(id) == kCGNullDirectDisplay else {
+            CGCancelDisplayConfiguration(config)
+            return .unavailable
+        }
         let staged = CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
         guard staged == .success else {
             CGCancelDisplayConfiguration(config)

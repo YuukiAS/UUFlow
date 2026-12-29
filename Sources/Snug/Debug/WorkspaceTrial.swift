@@ -199,7 +199,7 @@ enum WorkspaceTrial {
         return controls
     }
 
-    private static func press(_ label: String, in host: NSView) -> Bool {
+    static func press(_ label: String, in host: NSView) -> Bool {
         let controls = buttons(in: host)
         let matches = controls.filter { $0.value(forKey: "accessibilityLabel") as? String == label }
         guard matches.count == 1, let target = matches.first,

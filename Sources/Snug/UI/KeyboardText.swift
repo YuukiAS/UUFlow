@@ -72,6 +72,12 @@ extension AppState {
     var awaitingRelease: Bool { keyboardService == .releasing || keyboardService == .releaseUnknown }
 
     var selectionHint: String {
+        if simulatesKeyboard {
+            if awaitingRelease { return "点「模拟松键」完成交接，无需操作实体键盘。" }
+            if keyboardLink == .manual && keyboardService == .disconnected {
+                return "先点「启用自动接管」启动模拟助手，仅在本窗口有效。"
+            }
+        }
         if awaitingRelease { return keyboard.active ? KeyboardText.handoffHint : KeyboardText.releaseHint }
         if !keyboard.active {
             return KeyboardText.pauseHint
@@ -94,11 +100,11 @@ extension AppState {
     var keyboardResult: String {
         switch keyboardService {
         case .missing: KeyboardText.missing
-        case .disconnected: helperClosed ? KeyboardText.inactive : KeyboardText.disconnected
+        case .disconnected: simulatesKeyboard ? "模拟助手未启用" : helperClosed ? KeyboardText.inactive : KeyboardText.disconnected
         case .unavailable: KeyboardText.unavailable
-        case .releasing: KeyboardText.releasing
-        case .releaseUnknown: KeyboardText.releaseUnknown
-        case .applied: keyboard.mode == .off ? KeyboardText.off : KeyboardText.applied
+        case .releasing: simulatesKeyboard ? "正在等待模拟松键" : KeyboardText.releasing
+        case .releaseUnknown: simulatesKeyboard ? "模拟松键未确认" : KeyboardText.releaseUnknown
+        case .applied: keyboard.mode == .off ? KeyboardText.off : simulatesKeyboard ? "模拟键盘已生效" : KeyboardText.applied
         }
     }
 

@@ -80,8 +80,31 @@ enum RenderSamples {
 
     // MARK: 设置
 
+    private static func keyboardTrial(_ name: String, dark: Bool = false, linked: Bool = true,
+                                      events: [TrialConnection.Event] = [], service: KeyboardService = .applied) -> RenderSample {
+        RenderSample(name: "trial-" + name, dark: dark, size: CGSize(width: 540, height: 420)) {
+            let state = AppState(simulatesKeyboard: true), demo = TrialConnection()
+            demo.send(.connect, to: state)
+            for event in events { demo.send(event, to: state) }
+            state.keyboardLink = linked ? .automatic : .manual
+            state.helperClosed = !demo.connected && !demo.held
+            state.keyboardService = service
+            state.policy.observe(link: state.keyboardLink, service: service,
+                                 permission: linked ? .stop(since: 1) : .enable(from: "off", since: 0))
+            return AnyView(KeyboardTrialView(state: state, intents: stub, demo: demo) { _ in })
+        }
+    }
+
     private static var settings: [RenderSample] {
         [
+            keyboardTrial("start", linked: false, service: .disconnected),
+            keyboardTrial("partial", dark: true, events: [.chord, .display]),
+            keyboardTrial("mac", events: [.change]),
+            keyboardTrial("wait", events: [.chord, .end], service: .releasing),
+            keyboardTrial("late", dark: true, events: [.chord, .end], service: .releaseUnknown),
+            keyboardTrial("released", events: [.chord, .end, .chord]),
+            keyboardTrial("reconnected", dark: true, events: [.chord, .end, .chord, .connect]),
+            keyboardTrial("stopped", linked: false, events: [.chord], service: .releaseUnknown),
             RenderSample(name: "settings-keyboard-editor") {
                 let s = sampleState()
                 connected(s)

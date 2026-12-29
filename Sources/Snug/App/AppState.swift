@@ -57,7 +57,8 @@ final class AppState {
     var screenshotOverlay: ScreenshotOverlay?
     var screenshotScreen: ScreenID?
 
-    init() {}
+    let simulatesKeyboard: Bool
+    init(simulatesKeyboard: Bool = false) { self.simulatesKeyboard = simulatesKeyboard }
 
     /// 配置里的这块屏
     func screen(_ id: ScreenID) -> ScreenConfig? { config.screens.first { $0.id == id } }

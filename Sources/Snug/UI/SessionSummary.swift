@@ -13,10 +13,16 @@ struct KeyboardPolicyRow: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     if state.connection == .idle {
-                        Text(linked && state.helperClosed ? KeyboardText.linked : state.keyboardResult)
+                        let ready = state.simulatesKeyboard ? "模拟助手已接入，正在等待连接" : KeyboardText.linked
+                        Text(linked && state.helperClosed ? ready : state.keyboardResult)
                     }
-                    Text(state.policyPending ? KeyboardText.waiting : linked ? KeyboardText.stops : KeyboardText.policy)
-                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    if state.simulatesKeyboard {
+                        Text(linked ? "停用后可重新启用，关闭窗口即结束试用。" : "只模拟键盘接管，不会安装或启动真实助手。")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(state.policyPending ? KeyboardText.waiting : linked ? KeyboardText.stops : KeyboardText.policy)
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer()
                 Button(linked ? KeyboardText.stop : KeyboardText.enable) { intents.setKeyboardLink(action) }
@@ -27,7 +33,7 @@ struct KeyboardPolicyRow: View {
             if state.connection == .idle { Text(state.keyboardResult) }
             if state.policyPending { Text(KeyboardText.waiting) }
             else if state.awaitingRelease && state.keyboardLink == .manual {
-                Text("确认按键已松开后，可重新启用自动接管。").font(.callout)
+                Text(state.simulatesKeyboard ? "已停用自动接管，完成交接后可重新启用。" : "确认按键已松开后，可重新启用自动接管。").font(.callout)
             }
         }
         if state.policyFailed && !state.awaitingRelease { Text(KeyboardText.failed) }

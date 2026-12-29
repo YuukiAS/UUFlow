@@ -52,7 +52,7 @@ let package = Package(
                 "ControllerCore", "ControllerPanelKit",
                 "SnugCore",
                 "SnugSystem",
-                "RemoteUUSystem",
+                "RemoteUU", "RemoteUUSystem",
                 .product(name: "PermissionFlow", package: "PermissionFlow"),
             ]
         ),

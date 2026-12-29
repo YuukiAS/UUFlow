@@ -177,10 +177,10 @@ App 不进行运行时更新检查，也没有更新窗口或更新源。开发�
 
 UUFlow 在用户目录 `~/Library/Application Support/Snug/uu-keyboard-state-v2.json` 原子写入版本 2，旧助手不读此路径。状态变化立即写，活跃期间每 5 秒刷新，正常退出写关闭。`updated_at` 是最近一次写入时间，`changed_at` 标识这次请求，两者均为 Unix 秒。同一请求的心跳保留 `request_id`，用本次启动内的单调纳秒 `request_order` 比较先后。同模式换机和新会话要更新请求。请在没有远控任务时先停用接管并确认关闭，再配套升级应用和四档助手。回退前也先确认关闭。
 
-样例中的 A 暂时读不到名称，屏幕旁路，键盘沿用 Windows。`held` 只表示沿用。`controller_name` 允许为空。会话结束时 `episode_active` 和 `held` 为假，名称为空，模式为 `off`。
+每次写入都刷新单调时间 `heartbeat_uptime_ns`。新版助手分别按系统时间和单调时间检查这条心跳，任一满 20 秒即失效。旧样例没有该字段时只核对系统时间。样例中的 A 暂时读不到名称，屏幕旁路，键盘沿用 Windows。`held` 只表示沿用。`controller_name` 允许为空。会话结束时 `episode_active` 和 `held` 为假，名称为空，模式为 `off`。
 
 ```json
-{"changed_at":1800000000,"controller_name":"A","effective_mode":"windows","episode_active":true,"held":true,"request_id":"00000000-0000-4000-8000-000000000001","request_order":123456789,"schema_version":2,"updated_at":1800000001}
+{"changed_at":1800000000,"controller_name":"A","effective_mode":"windows","episode_active":true,"heartbeat_uptime_ns":1123456789,"held":true,"request_id":"00000000-0000-4000-8000-000000000001","request_order":123456789,"schema_version":2,"updated_at":1800000001}
 ```
 
 助手回报位于 `~/Library/Application Support/UU Keyboard Auto/status.json`。只有来源为 `uuflow`，模式、请求身份和请求时间匹配，`applied` 为真，检查时间不早于请求且距今不超过 5 秒，界面才确认结果。手动助手、缺少安装、异常和用户主动关闭分别显示。

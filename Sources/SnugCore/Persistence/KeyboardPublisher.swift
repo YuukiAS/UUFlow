@@ -27,9 +27,11 @@ public struct KeyboardPublisher {
             || keyboard.mode != last?.mode || keyboard.selection != last?.selection
         let request = renewed ? stamp : changedAt ?? stamp
         let id = renewed ? UUID() : requestID ?? UUID()
-        let sequence = renewed || order == 0 ? DispatchTime.now().uptimeNanoseconds : order
+        let heartbeat = DispatchTime.now().uptimeNanoseconds
+        let sequence = renewed || order == 0 ? heartbeat : order
         let state: [String: Any] = [
             "schema_version": 2, "request_order": sequence, "episode_active": keyboard.active,
+            "heartbeat_uptime_ns": heartbeat,
             "effective_mode": keyboard.mode.rawValue, "held": keyboard.held,
             "controller_name": keyboard.name.map { $0 as Any } ?? NSNull(),
             "updated_at": stamp, "changed_at": request, "request_id": id.uuidString

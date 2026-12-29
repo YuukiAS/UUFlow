@@ -38,6 +38,7 @@ def done(_):
     assert auto.UUFLOW.name==tag+'.json'
     assert auto.STATE.name=='wire'
     assert wire['schema_version']==2 and wire['request_order']>0
+    assert wire['request_order'] <= wire['heartbeat_uptime_ns'] <= auto.time.monotonic_ns()
     assert report['uuflow_schema']==2 and report['request_id']==wire['request_id']
     assert auto.matches(report,auto.resolve_selection('TEST',now),now),tag
     mode='off' if tag=='expired' else cases[i][1]
@@ -77,7 +78,8 @@ def done(_):
 assert auto.UUFLOW.name=='uu-keyboard-state-v2.json'
 with ExitStack() as stack:
     for attr,val in dict(STATE=out,SELECTION=out/'manual-state.json',UUFLOW=out/'state.json',
-                         boot_identity=lambda:'TEST', boot_time=lambda:1, snapshot=lambda:tuple(state),
+                         boot_identity=lambda:'TEST', boot_time=lambda:1,
+                         snapshot=lambda:(state[0], ('core', 'gui'), state[1]),
                          apply=switch,run=lambda *a,**kw:sys.exit('unexpected external call')).items():
         stack.enter_context(patch.object(auto,attr,val))
     step()

@@ -117,6 +117,10 @@ public final class DeskSet {
         // 弱引用：ScreenSet 的重试排在计时上，可能比 DeskSet 活得久
         env.liveDesks = { [weak self] in self.map { Array($0.desks.values) } ?? [] }
         screens.placedWindows = { [weak self] in Set(self?.desks.values.flatMap(\.ownedKeys) ?? []) }
+        screens.onRestoreMiss = { [weak self] failed in
+            guard let self else { return }
+            for desk in desks.values where desk.state.preparing { desk.preserveHome(failed) }
+        }
         screens.onSurface = { [weak self] id, display, fit in
             guard let desk = self?.desks[id], desk.wanted, !desk.invalidated else { return }
             desk.prepareSurface(display, fit: fit)
@@ -137,9 +141,10 @@ public final class DeskSet {
             lane.run {
                 guard self.workspaceGeneration == generation, self.desks[id] === desk,
                       let pending = desk.state.pendingPick else { return }
+                let original = desk.takePendingHome()
                 desk.stage(nil)
                 guard desk.state.display == surface, desk.state.listVisible else { return }
-                await self.execute(pending, on: desk)
+                await self.execute(pending, on: desk, original: original)
             }
         }
         scheduleResume()
@@ -287,7 +292,7 @@ public final class DeskSet {
         }
     }
 
-    private func execute(_ choice: Desk.Pick, on desk: Desk, ticket: Desk.Ticket? = nil) async {
+    private func execute(_ choice: Desk.Pick, on desk: Desk, ticket: Desk.Ticket? = nil, original: CGRect? = nil) async {
         let generation = workspaceGeneration
         let revision = streamRevision
         let display = desk.state.display
@@ -305,7 +310,7 @@ public final class DeskSet {
             return
         }
         WorkspaceClock.mark("开始执行选择")
-        await desk.performPick(choice.work, ticket: ticket, whileValid: valid) {
+        await desk.performPick(choice.work, ticket: ticket, original: original, whileValid: valid) {
             switch choice {
             case .window(let window): await self.place(window, on: desk)
             case .app(let app): await self.openWindow(of: app, newWindowIn: nil, on: desk)

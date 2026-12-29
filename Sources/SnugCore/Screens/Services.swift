@@ -88,7 +88,8 @@ public protocol WindowControl: Sendable {
     /// 当前桌面空间里普通窗口此刻的位置。加屏、撤屏前拍一张：macOS 会把窗口挪来挪去
     func snapshot() async -> [WindowKey: CGRect]
     /// 把位置变了的窗口放回快照里的位置（except 里的除外：放在 Snug 屏上的窗口）
-    func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async
+    /// 返回因应用无响应而未核实的窗口，由调用方决定是否补读。
+    func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async -> Set<WindowKey>
 }
 
 /// 启动、唤回、新建窗口、退出 App

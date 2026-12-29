@@ -421,11 +421,19 @@ final class FakeWindows: WindowControl {
         return state.withLock { $0.mapValues(\.frame) }
     }
 
-    func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async {
+    let unavailableForRestore = Locked<[WindowKey: Int]>([:])
+
+    func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async -> Set<WindowKey> {
+        let failed = unavailableForRestore.withLock { remaining in
+            let unavailable = remaining.keys.filter { snapshot[$0] != nil && !except.contains($0) && remaining[$0, default: 0] > 0 }
+            for key in unavailable { remaining[key, default: 0] -= 1 }
+            return Set(unavailable)
+        }
         journal.add("restore" + except.map { " except \($0.id)" }.sorted().joined())
-        for (key, frame) in snapshot where !except.contains(key) && self.window(key)?.frame != frame {
+        for (key, frame) in snapshot where !except.contains(key) && !failed.contains(key) && self.window(key)?.frame != frame {
             setFrame(key, frame)
         }
+        return failed
     }
 }
 

@@ -56,7 +56,22 @@ public final class Desk {
         }
     }
 
-    func stage(_ choice: Pick?) { state.pendingPick = choice }
+    private var pendingHome: (key: WindowKey, frame: CGRect)?
+
+    func stage(_ choice: Pick?) {
+        pendingHome = nil
+        state.pendingPick = choice
+    }
+
+    func preserveHome(_ missed: [WindowKey: CGRect]) {
+        guard case .window(let window) = state.pendingPick, let home = missed[window.key] else { return }
+        pendingHome = (window.key, home)
+    }
+
+    func takePendingHome() -> CGRect? {
+        guard case .window(let window) = state.pendingPick, pendingHome?.key == window.key else { return nil }
+        return pendingHome?.frame
+    }
 
     /// 要让用户知道的事，带上是哪个 App 的窗口。措辞归界面层
     public enum Notice: Equatable, Sendable {
@@ -202,15 +217,17 @@ public final class Desk {
     private var selectionRevision = 0
     private var automaticRevision: Int?
     private var pickValid: (() -> Bool)?
+    private var pickHome: CGRect?
     var stillSelected: Bool {
         (automaticRevision == nil || automaticRevision == selectionRevision) && (pickValid?() ?? true)
     }
 
     /// 只在串行队列内生效，清场和还原不依赖旧选择仍然有效。
-    func performPick(_ work: Work, ticket: Ticket?, whileValid valid: @escaping () -> Bool,
+    func performPick(_ work: Work, ticket: Ticket?, original: CGRect?, whileValid valid: @escaping () -> Bool,
                      _ body: () async -> Void) async {
         pickValid = valid
-        defer { pickValid = nil }
+        pickHome = original
+        defer { pickValid = nil; pickHome = nil }
         if let ticket { await perform(ticket, body) }
         else { await perform(work, body) }
     }
@@ -408,7 +425,7 @@ public final class Desk {
         guard stillSelected, wanted, !invalidated else { return nil }
         let owed = inherited == nil ? env.leftBehind.owed(by: window, frame: look.frame) : nil
         let record = inherited ?? owed?.record ?? PlacedRecord(
-            window: window.key, app: window.app, label: window.label, original: env.originalFrame(look.frame),
+            window: window.key, app: window.app, label: window.label, original: env.originalFrame(pickHome ?? look.frame),
             wasFullScreen: look.fullScreen, wasMinimized: look.minimized, bundleID: window.bundleID, title: window.title)
         let priorWidth = saved[window.key]?.width
         var next = Placement(window: window, record: record,

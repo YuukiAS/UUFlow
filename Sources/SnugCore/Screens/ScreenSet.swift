@@ -34,6 +34,8 @@ public final class ScreenSet {
         didSet { if states != oldValue { onChange?() } }
     }
     public var onChange: (() -> Void)?
+    /// 原位只交给本次建屏期间选中的窗口，不跨会话或批次复用。
+    var onRestoreMiss: (([WindowKey: CGRect]) -> Void)?
     var onSnapshot: (() -> Void)?
     private var topologyRevision = 0
     func displaysChanged() { topologyRevision += 1 }
@@ -320,7 +322,13 @@ public final class ScreenSet {
             at[display] = displays.bounds(display)
         }
         WorkspaceClock.mark("开始还原其他窗口")
-        await windows.restore(Self.following(before.windows, from: was, to: at), except: placedWindows())
+        let targets = Self.following(before.windows, from: was, to: at)
+        let failed = await windows.restore(targets, except: placedWindows())
+        if !failed.isEmpty {
+            let retry = targets.filter { failed.contains($0.key) }
+            let missing = await windows.restore(retry, except: placedWindows())
+            if !missing.isEmpty { onRestoreMiss?(retry.filter { missing.contains($0.key) }) }
+        }
         WorkspaceClock.mark("其他窗口已核对")
     }
 

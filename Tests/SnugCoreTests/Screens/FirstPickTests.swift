@@ -114,6 +114,18 @@ struct FirstPickTests {
         #expect(rig.desk.state.placed == nil)
     }
 
+    @Test(arguments: [1, 2])
+    func originalSurvivesUnresponsiveApplication(attempts: Int) async throws {
+        let rig = try Rig()
+        rig.windows.unavailableForRestore.withLock { $0[finder.key] = attempts }
+        await prepare(rig) { $0.set.pull(finder, on: .phone) }
+        #expect(rig.journal.all.filter { $0.hasPrefix("restore") }.count == 2)
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(rig.record?.original == finderHome)
+        await rig.set.shutdown()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+    }
+
     @Test func latestOnlyAfterRestore() async throws {
         let rig = try Rig()
         await prepare(rig) { rig in

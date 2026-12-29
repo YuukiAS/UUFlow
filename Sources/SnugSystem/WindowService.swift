@@ -141,13 +141,20 @@ public final class WindowService: WindowControl {
         }
     }
 
-    public func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async {
+    public func restore(_ snapshot: [WindowKey: CGRect], except: Set<WindowKey>) async -> Set<WindowKey> {
         await run {
             var moved = 0, unmatched = 0
-            WindowRestore.run(snapshot, except: except, find: { key in
-                AX.element(for: key).map { (key, $0) }
+            var lookup = WindowRestore.Lookup<AXUIElement>()
+            var unresolved = Set<WindowKey>()
+            var replaced = Set<WindowKey>()
+            let unreadable = WindowRestore.run(snapshot, except: except, find: { key in
+                let element = lookup.find(key, visible: AX.respondingWindows, number: AX.windowID,
+                                          otherSpaces: { AX.remoteWindows(pid: $0) })
+                if element == nil, lookup.unavailable.contains(key.pid) { unresolved.insert(key) }
+                return element.map { (key, $0) }
             }, frame: { pair in
-                guard AX.windowID(pair.1) == pair.0.id else { return nil }
+                guard let current = AX.windowID(pair.1) else { return nil }
+                guard current == pair.0.id else { replaced.insert(pair.0); return nil }
                 return AX.frame(pair.1)
             }, apply: { pair, target in
                 guard AX.windowID(pair.1) == pair.0.id else { return }
@@ -158,7 +165,11 @@ public final class WindowService: WindowControl {
                 moved += 1
                 if let saved = snapshot[key], result?.matches(saved) != true { unmatched += 1 }
             })
+            if !lookup.unavailable.isEmpty {
+                Log.warn("布局还原：\(lookup.unavailable.count) 个应用未返回窗口列表，跳过本轮")
+            }
             if moved > 0 { Log.info("布局还原：尝试 \(moved) 个窗口，未对上 \(unmatched) 个") }
+            return unresolved.union(unreadable.subtracting(replaced))
         }
     }
 

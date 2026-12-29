@@ -10,6 +10,7 @@ struct RenderSample {
     var size: CGSize?
     /// 挂进窗口再画（有 List 的界面要，见 Renderer.snapshot）
     var inWindow = false
+    var targetProbe: (pages: TouchPages, expected: Bool)?
     let view: () -> AnyView
 }
 
@@ -433,17 +434,48 @@ enum RenderSamples {
                     .frame(width: size.width, height: size.height))
             })
         }
-        cases.append(RenderSample(name: "workspace-preparing", dark: false, size: CGSize(width: 667, height: 320)) {
-            let state = sampleState()
-            state.config.screens = allScreens
-            var desk = Desk.State()
-            desk.surface = 101
-            state.desks.desks[landscapeID] = desk
-            let catalog = AppCatalog(sample: running, installed: installed, loaded: false)
-            return AnyView(TouchHomeView(screen: landscapeID, state: state, catalog: catalog, pages: TouchPages(),
-                                         intents: stub).screenPanel(landscapeID, state: state)
-                .frame(width: 667, height: 320))
-        })
+        for (width, height) in [(667,320), (844,390), (915,412), (1180,820), (820,1180)] {
+            let id = width == 820 ? tabletPortraitID : min(width, height) > 600 ? tabletID : landscapeID
+            let size = CGSize(width: width, height: height)
+            for (pending, dark) in [(false, false), (true, false), (false, true), (true, true)] {
+                let name = (pending ? "workspace-pending" : "workspace-preparing")
+                    + (width == 667 ? "" : "-\(width)") + (dark ? "-dark" : "")
+                let pages = TouchPages()
+                cases.append(RenderSample(name: name, dark: dark, size: size, targetProbe: (pages, true)) {
+                    let state = sampleState()
+                    state.config.screens = allScreens
+                    state.connection = .connected
+                    state.streamedDisplay = 101
+                    var desk = Desk.State()
+                    desk.screen = .preparing
+                    desk.surface = 101
+                    desk.pendingPick = pending ? .window(windows[0]) : nil
+                    state.desks.desks[id] = desk
+                    let catalog = AppCatalog(sample: running, installed: installed, loaded: false)
+                    return AnyView(TouchHomeView(screen: id, state: state, catalog: catalog, pages: pages,
+                                                 intents: stub).screenPanel(id, state: state)
+                        .frame(width: size.width, height: size.height))
+                })
+            }
+        }
+        for mismatch in [false, true] {
+            let name = mismatch ? "workspace-wrong-screen" : "workspace-no-target"
+            let pages = TouchPages()
+            cases.append(RenderSample(name: name, size: CGSize(width: 667, height: 320), targetProbe: (pages, false)) {
+                let state = sampleState()
+                state.config.screens = allScreens
+                state.connection = .connected
+                state.streamedDisplay = mismatch ? 102 : 101
+                var desk = Desk.State()
+                desk.screen = .preparing
+                desk.surface = 101
+                state.desks.desks[landscapeID] = desk
+                let catalog = AppCatalog(sample: mismatch ? running : [], installed: installed, loaded: false)
+                return AnyView(TouchHomeView(screen: landscapeID, state: state, catalog: catalog, pages: pages,
+                                             intents: stub).screenPanel(landscapeID, state: state)
+                    .frame(width: 667, height: 320))
+            })
+        }
         for (w, h) in [(915,412), (844,390), (667,320), (1180,820), (820,1180)] {
             let size = CGSize(width: w, height: h)
             let id = w == 820 ? tabletPortraitID : min(w,h) > 600 ? tabletID : landscapeID

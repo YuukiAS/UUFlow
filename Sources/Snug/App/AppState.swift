@@ -80,6 +80,14 @@ final class AppState {
     /// 没人远程时谁都没在看
     func watching(_ id: ScreenID) -> Bool { screensInUse && (streamedDisplay == nil || watchedScreen == id) }
 
+    func canPick(on id: ScreenID) -> Bool {
+        guard let desk = desks.desks[id], let surface = desk.display ?? desk.surface,
+              !desks.suspended, !desks.clearing, !quitting, accessibilityTrusted,
+              previewing || connection == .connected, desk.listVisible, !desk.desktop,
+              desk.work == nil, !desk.waitingForReplacement else { return false }
+        return desks.matchesStream(surface) && (streamedDisplay == nil || streamedDisplay == surface)
+    }
+
     /// 菜单栏「App 资源库」能往哪些屏放：就绪的电脑屏，按屏幕列表的顺序。手机、平板屏有自己的面板，
     /// Mac 样式的窗口开在它们上面也放不下
     var libraryScreens: [ScreenID] {
@@ -164,6 +172,7 @@ protocol AppIntents: AnyObject, Sendable {
 /// 一块屏上的 App 资源库和小横条能发起的意图（每块屏一份，见 ScreenIntents）
 @MainActor
 protocol TouchIntents: AnyObject, Sendable {
+    func cancelPick()
     func pull(_ window: WindowInfo)
     /// 点一个 App：在跑且有窗口就放最近用过的那个，否则打开它、等新窗口出来再放（见 AppList.action）
     func open(_ app: AppInfo)

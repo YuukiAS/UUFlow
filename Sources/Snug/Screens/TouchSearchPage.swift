@@ -37,6 +37,7 @@ struct SearchPage: View {
         // 面板在进入搜索时才成为键盘焦点，等它一拍再聚焦输入框
         .task {
             try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, search.page == .search else { return }
             focused = true
         }
     }
@@ -75,7 +76,6 @@ struct SearchPage: View {
         let quitting = running.map { panel.quitting.contains($0.pid) } ?? false
         let subtitle = quitting ? "正在退出" : running?.windowSummary ?? "未打开"
         return ResultRow(icon: catalog.icon(for: app), title: app.name, subtitle: subtitle) {
-            search.close()
             intents.open(app)
         }
         .disabled(quitting)
@@ -83,9 +83,9 @@ struct SearchPage: View {
 
     private func windowRow(_ window: WindowInfo) -> some View {
         ResultRow(icon: catalog.icon(for: window), title: window.displayTitle, subtitle: window.app) {
-            search.close()
             intents.pull(window)
         }
+        .modifier(WindowTarget())
         .disabled(panel.quitting.contains(window.key.pid) || panel.closing.contains(window.key))
     }
 }

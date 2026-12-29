@@ -34,6 +34,9 @@ public final class ScreenSet {
         didSet { if states != oldValue { onChange?() } }
     }
     public var onChange: (() -> Void)?
+    var onSnapshot: (() -> Void)?
+    private var topologyRevision = 0
+    func displaysChanged() { topologyRevision += 1 }
     var onSurface: ((ScreenID, DisplayID, ScreenFit) -> Void)?
     /// 即将加屏、撤屏，或把被拨动的别的屏设回去：会话层据此暂缓断开判定（屏幕一变，远控的信号会抖一下，UU 实测）
     public var onTopologyChange: (() -> Void)?
@@ -62,6 +65,7 @@ public final class ScreenSet {
     /// 撤掉了、还没真正下线的屏：下线那一刻 macOS 才挪窗口、拨别的屏。显示器睡着（Mac 锁屏）时释放的虚拟屏
     /// 要等唤醒才下线（实测，可能是几小时后），等它们都真下线了再按撤屏前的样子放回（settleDisplays）
     private var retiring: Retiring?
+    var awaitingRetirement: Bool { retiring != nil }
     /// 远程在不在进行（会话层的结论，含断开后等重连的那段）：这期间别的屏可能处在远程用的临时模式
     private var remote = false
     /// 远程中撤屏前，别的屏原本是什么模式。系统可能在撤屏后短暂换档，甚至让原屏暂时离线；
@@ -110,6 +114,8 @@ public final class ScreenSet {
         guard !retire.isEmpty || !create.isEmpty else { return }
         for wish in create { states[wish.id] = .preparing }
 
+        let singleTouch = retrying == nil && retiring == nil && live.isEmpty && create.count == 1
+            && create[0].behavior.touch && !create[0].main
         let change = create.isEmpty ? "撤屏" : retire.isEmpty ? "加屏" : "加撤屏"
         if let old = retiring, !create.isEmpty {
             retiring = nil
@@ -119,7 +125,10 @@ public final class ScreenSet {
         let touch = create.contains { $0.behavior.touch }
         if touch { WorkspaceClock.mark("开始记录窗口位置") }
         var before = await surroundings(before: change)
-        if touch { WorkspaceClock.mark("窗口位置已记录") }
+        if touch {
+            WorkspaceClock.mark("窗口位置已记录")
+            onSnapshot?()
+        }
         onTopologyChange?()
 
         var offline = true
@@ -142,13 +151,24 @@ public final class ScreenSet {
         }
 
         var created: [ScreenID: DisplayID] = [:]
+        var overlap: TimeInterval = 0
         for wish in create {
             do {
-                let display = try await displays.create(wish.spec, wish.fit)
-                if wish.behavior.touch {
-                    WorkspaceClock.mark("虚拟屏出现")
-                    onSurface?(wish.id, display, wish.fit)
+                var stableSince: (time: TimeInterval, revision: Int)?
+                let (display, adjusted) = try await displays.create(wish.spec, wish.fit) { surface in
+                    guard wish.behavior.touch else { return }
+                    if singleTouch, displays.width(surface) == wish.fit.baseWidth {
+                        stableSince = (timeline.now, topologyRevision)
+                    }
+                    WorkspaceClock.mark("虚拟屏上线")
+                    onSurface?(wish.id, surface, wish.fit)
                 }
+                // 单触屏上线后模式核对和系统挪窗同时发生。任何变屏信号、换档或外屏变化都重新足等。
+                if let stableSince, !adjusted, stableSince.revision == topologyRevision,
+                   displays.width(display) == wish.fit.baseWidth, displays.otherDisplays() == before.others {
+                    overlap = min(0.8, max(0, timeline.now - stableSince.time))
+                }
+                if wish.behavior.touch { WorkspaceClock.mark("虚拟屏出现") }
                 live[wish.id] = (display, timeline.now)
                 created[wish.id] = display
                 failures[wish.id] = nil
@@ -175,7 +195,7 @@ public final class ScreenSet {
         retiring = nil
         if offline, !pending.displays.contains(where: displays.isOnline) {
             await settle(pending.before, after: change, permanently: pending.permanently,
-                         restoreModes: pending.restoreModes)
+                         restoreModes: pending.restoreModes, overlap: overlap)
         } else {
             retiring = pending
             Log.info("撤掉的屏还没下线（显示器睡着时要等唤醒），下线后再放回窗口、设回别的屏")
@@ -278,8 +298,10 @@ public final class ScreenSet {
     /// 屏幕组合换完（新屏上线、旧屏下线）后放回：先设回被拨动的屏（模式连分辨率一起变时会再挪窗口），
     /// 等系统挪完，再放回被挪动的窗口。这期间拔掉、新接上的屏不碰
     private func settle(_ before: Surroundings, after change: String, permanently: Bool,
-                        restoreModes: Bool = true) async {
-        await timeline.sleep(Self.topologySettle)
+                        restoreModes: Bool = true, overlap: TimeInterval = 0) async {
+        let revision = topologyRevision
+        await timeline.sleep(Self.topologySettle - overlap)
+        if overlap > 0 && revision != topologyRevision { await timeline.sleep(Self.topologySettle) }
         let now = Dictionary(displays.otherDisplays().map { ($0.id, $0.mode) }, uniquingKeysWith: { first, _ in first })
         let drifted = restoreModes ? before.others.compactMap { was in
             now[was.id].flatMap { $0.isSame(as: was.mode) ? nil : (was, $0) }
@@ -297,7 +319,9 @@ public final class ScreenSet {
             was[display] = bounds
             at[display] = displays.bounds(display)
         }
+        WorkspaceClock.mark("开始还原其他窗口")
         await windows.restore(Self.following(before.windows, from: was, to: at), except: placedWindows())
+        WorkspaceClock.mark("其他窗口已核对")
     }
 
     /// 窗口该在的位置：所在的屏被 macOS 挪了（Snug 的屏多了，它会把外接屏挪开让地方，撤屏后再挪回来），

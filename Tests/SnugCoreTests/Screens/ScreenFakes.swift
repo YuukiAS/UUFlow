@@ -64,7 +64,9 @@ final class FakeDisplays: VirtualDisplays {
     /// 每块屏建的时候用的身份
     private(set) var specs: [DisplayID: ScreenSpec] = [:]
 
-    func create(_ spec: ScreenSpec, _ fit: ScreenFit) async throws -> DisplayID {
+    var duringStartup: (() -> Void)?
+
+    func create(_ spec: ScreenSpec, _ fit: ScreenFit, online: (DisplayID) -> Void = { _ in }) async throws -> (display: DisplayID, adjusted: Bool) {
         journal.add("create")
         if failuresLeft > 0 {
             failuresLeft -= 1
@@ -76,7 +78,9 @@ final class FakeDisplays: VirtualDisplays {
         widths[nextID] = fit.baseWidth
         fits[nextID] = fit
         onCreate?()
-        return nextID
+        online(nextID)
+        duringStartup?()
+        return (nextID, widths[nextID] != fit.baseWidth)
     }
 
     func retire(_ id: DisplayID) async -> Bool {

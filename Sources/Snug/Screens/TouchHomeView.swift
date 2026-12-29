@@ -26,6 +26,7 @@ final class TouchPages {
 
     private(set) var page: Page?
     var query = ""
+    var hasVisibleTarget = false
 
     var active: Bool { page != nil }
     /// 去掉首尾空格的搜索词：只打了空格算没搜
@@ -39,6 +40,29 @@ final class TouchPages {
     func close() {
         page = nil
         query = ""
+    }
+}
+
+/// 目录里有记录不等于能点。只统计滚动区内有足够点击面积的可用窗口行。
+private struct VisibleTarget: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let visible = nextValue()
+        value = value || visible
+    }
+}
+
+struct WindowTarget: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+            let hit = viewport.intersection(CGRect(origin: .zero, size: proxy.size))
+            return hit.height >= 44 && hit.width >= 44
+        } action: { visible = $0 }
+        .preference(key: VisibleTarget.self, value: enabled && visible)
     }
 }
 
@@ -102,7 +126,11 @@ struct TouchHomeView: View {
         GeometryReader { geo in
             ZStack {
                 switch pages.page {
-                case .search: SearchPage(catalog: catalog, search: pages, panel: panel, intents: intents)
+                case .search:
+                    VStack(spacing: 0) {
+                        SearchPage(catalog: catalog, search: pages, panel: panel, intents: intents)
+                        if panel.pendingPick != nil { footer.frame(height: 56) }
+                    }
                 case .model: TouchModelPage(screen: screen, state: state, pages: pages, intents: intents)
                 case nil:
                     if panel.waitingForReplacement {
@@ -119,8 +147,7 @@ struct TouchHomeView: View {
                             else if geo.size.width > geo.size.height { compactHome(narrow: geo.size.width < 600) }
                             else { home }
                             Divider()
-                            WorkspaceNavigation(screen: screen, state: state, intents: intents, side: false, home: true)
-                                .frame(height: 56)
+                            footer.frame(height: 56)
                         }
                     }
                 }
@@ -131,7 +158,10 @@ struct TouchHomeView: View {
         }
         .animation(.easeOut(duration: MotionTokens.standard), value: panel.work)
         .background(TouchTokens.Color.background)
-        .disabled(panel.display == nil && state.desks.desks[screen]?.surface != nil)
+        .disabled((panel.preparing && !state.canPick(on: screen)) || !state.desks.matchesStream(panel.surface))
+        .onPreferenceChange(VisibleTarget.self) { [pages] value in
+            MainActor.assumeIsolated { pages.hasVisibleTarget = value }
+        }
         .onChange(of: panel.listVisible) { confirming = nil }
         .onChange(of: panel.work) { confirming = nil }
         .confirmationDialog(WorkspaceText.mode, isPresented: $choosingMode) {
@@ -141,6 +171,29 @@ struct TouchHomeView: View {
         }
         .onChange(of: tab) { confirming = nil }
         .onChange(of: pages.active) { confirming = nil }
+    }
+
+    /// 等待时复用首页底栏。点选前后窗口行的高度和命中位置保持一致。
+    @ViewBuilder private var footer: some View {
+        if let pending = panel.pendingPick {
+            HStack(spacing: 10) {
+                Text(WorkspaceText.preparing).fixedSize()
+                Group {
+                    switch pending {
+                    case .window(let window): Text(window.displayTitle)
+                    case .app(let app): Text(app.name)
+                    }
+                }
+                .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                BarButton(title: WorkspaceText.cancel) { intents.cancelPick() }
+                    .frame(minWidth: 48, minHeight: 48).fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .background(Color(nsColor: .windowBackgroundColor))
+        } else {
+            WorkspaceNavigation(screen: screen, state: state, intents: intents, side: false, home: true)
+        }
     }
 
     private var loading: some View {
@@ -156,7 +209,7 @@ struct TouchHomeView: View {
     private func compactHome(narrow: Bool) -> some View {
         VStack(spacing: 4) {
             HStack(spacing: 4) {
-                navButton("magnifyingglass", label: WorkspaceText.search) { pages.open(.search) }
+                navButton("magnifyingglass", label: WorkspaceText.search, availableEarly: true) { pages.open(.search) }
                 TabPicker(selection: $tab)
                 if !catalog.loaded && !narrow { loading }
                 if config?.device.kind == .tablet { navButton("keyboard", label: WorkspaceText.mode) { choosingMode = true } }
@@ -252,7 +305,8 @@ struct TouchHomeView: View {
     /// 顶部那一行右边的图标按钮：点按范围 touchTarget 见方，图标居中。
     /// 最右那个（atEdge）把这一行的右边距算进点按范围：图标贴着边距，和型号页的「完成」、搜索页的「取消」对齐，
     /// 点按范围伸到屏幕边上，图标左边不用留一大块空，两个图标才不会隔得太开
-    private func navButton(_ symbol: String, label: String, atEdge: Bool = false, action: @escaping () -> Void) -> some View {
+    private func navButton(_ symbol: String, label: String, atEdge: Bool = false,
+                           availableEarly: Bool = false, action: @escaping () -> Void) -> some View {
         let margin = atEdge ? TouchTokens.Space.margin : 0
         return Button(action: action) {
             Image(systemName: symbol)
@@ -263,6 +317,7 @@ struct TouchHomeView: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(label)
+        .disabled(panel.preparing && !availableEarly)
     }
 
     private var header: some View {
@@ -303,7 +358,8 @@ struct TouchHomeView: View {
                 ForEach(panel.recent, id: \.key) { window in
                     Button { intents.pull(window) } label: {
                         Label(window.displayTitle, systemImage: "macwindow").lineLimit(2).frame(minHeight: 48)
-                    }.buttonStyle(PressableStyle())
+                    }.buttonStyle(PressableStyle()).modifier(WindowTarget())
+                    .disabled(panel.quitting.contains(window.key.pid) || panel.closing.contains(window.key))
                 }
             }
         case .running: runningPage
@@ -379,7 +435,8 @@ struct TouchHomeView: View {
                         ForEach(panel.recent, id: \.key) { window in
                             Button { intents.pull(window) } label: {
                                 Text(window.displayTitle).lineLimit(2).frame(minHeight: 48)
-                            }.buttonStyle(PressableStyle())
+                            }.buttonStyle(PressableStyle()).modifier(WindowTarget())
+                            .disabled(panel.quitting.contains(window.key.pid) || panel.closing.contains(window.key))
                         }
                     case .running: ForEach(catalog.running) { sideRow(running: $0) }
                     case .all: ForEach(catalog.installed) { sideRow(installed: $0.app) }
@@ -403,10 +460,10 @@ struct TouchHomeView: View {
 
     /// 选中的 App：没选过就是放着的窗口的 App，再不然第一个
     private var shown: RunningApp? {
-        let pid = selected ?? panel.placed?.window.key.pid
-        if let pid, let app = catalog.running.first(where: { $0.pid == pid }) { return app }
-        if let placed = panel.placed { return catalog.app(of: placed.window) }
-        return catalog.running.first
+        if let placed = panel.placed, selected == nil || !catalog.running.contains(where: { $0.pid == selected }) {
+            return catalog.app(of: placed.window)
+        }
+        return AppList.detail(catalog.running, selected: selected, quitting: panel.quitting, closing: panel.closing)
     }
 
     private func sideRow(running app: RunningApp) -> some View {

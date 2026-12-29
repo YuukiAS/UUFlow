@@ -194,11 +194,14 @@ final class ScreenIntents: TouchIntents {
     }
 
     func pull(_ window: WindowInfo) {
-        WorkspaceClock.mark("首次选择窗口")
+        if app.state.desks.desks[id]?.preparing == true && !app.state.canPick(on: id) { return }
         desks.pull(window, on: id)
     }
 
+    func cancelPick() { desks.cancelPick(on: id) }
+
     func open(_ app: AppInfo) {
+        if self.app.state.desks.desks[id]?.preparing == true && !self.app.state.canPick(on: id) { return }
         switch AppList.action(for: app, running: self.app.catalog.running) {
         case .pull(let window): pull(window)
         case .open(let app): desks.open(app, on: id)

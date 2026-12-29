@@ -100,9 +100,11 @@ final class ScreenWindows {
             _ = state.workspaceRevision
             _ = state.desks.clearing
             _ = state.desks.suspended
+            _ = state.accessibilityTrusted
+            _ = state.quitting
             _ = state.streamedDisplay
             _ = state.screensInUse
-            _ = catalog.running
+            _ = pages.hasVisibleTarget
             _ = state.screenshotOverlay
             _ = state.screenshotScreen
             _ = state.config.screenshot
@@ -179,7 +181,11 @@ final class ScreenWindows {
 
         let showList = panel.listVisible
         let watching = state.watching(id) || (panel.display == nil && state.screensInUse && state.streamedDisplay == display)
-        if showList { list.orderFrontRegardless() } else { list.orderOut(nil) }
+        if showList {
+            list.orderFrontRegardless()
+            if list.isVisible { WorkspaceClock.mark("本机面板可见") }
+            if state.streamedDisplay == display { WorkspaceClock.mark("串流屏幕匹配") }
+        } else { list.orderOut(nil) }
         // 手机离开了就关掉搜索、型号页，交还键盘：不然在主屏上打的字会进到看不见的输入框
         if !showList || !watching { pages.close() }
         // 手机离开了还在裁剪：取消回到缩略图，不然这块屏的手势翻译一直停着，手机上又看不到裁剪界面
@@ -194,9 +200,9 @@ final class ScreenWindows {
         // 列表每轮要把所有 App 的窗口读一遍，还和搬窗口共用一条队：手机没在看这块屏就不为它刷
         if showList, watching {
             WorkspaceClock.mark("首页面板已显示")
-            if panel.display != nil && list.isVisible && panel.work == nil && !panel.waitingForReplacement {
+            if list.isVisible && state.canPick(on: id) {
                 WorkspaceClock.mark("首页控件已启用")
-                if catalog.running.contains(where: { !$0.windows.isEmpty }) { WorkspaceClock.mark("首个窗口可选") }
+                if pages.hasVisibleTarget { WorkspaceClock.mark("首个窗口可选") }
             }
             catalog.want(id.rawValue, busy: panel.work != nil)
         } else {

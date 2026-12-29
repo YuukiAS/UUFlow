@@ -37,7 +37,7 @@ struct AppCard: View {
                 let isPlaced = window.key == placed?.window.key
                 Divider().padding(.leading, AppRowLabel.textInset)
                 WindowRow(window: window, isPlaced: isPlaced, onScreen: onScreen, closing: panel.closing.contains(window.key),
-                          confirming: $confirming, intents: intents)
+                          preparing: panel.preparing, pending: panel.pendingPick == .window(window), confirming: $confirming, intents: intents)
                 if isPlaced, let placed {
                     PlacedControls(placed: placed, work: panel.work, intents: intents)
                 }
@@ -54,7 +54,7 @@ struct AppCard: View {
             }
             .buttonStyle(PressableStyle())
             .disabled(quitting)
-            actions
+            actions.disabled(panel.preparing)
         }
         .padding(.leading, TouchTokens.Space.l)
         .padding(.trailing, TouchTokens.Space.m)
@@ -89,6 +89,8 @@ private struct WindowRow: View {
     let isPlaced: Bool
     let onScreen: OnScreen
     let closing: Bool
+    let preparing: Bool
+    let pending: Bool
     @Binding var confirming: TouchHomeView.Confirm?
     let intents: any TouchIntents
 
@@ -98,9 +100,9 @@ private struct WindowRow: View {
         HStack(spacing: TouchTokens.Space.s) {
             Button { isPlaced ? intents.returnToPlaced() : intents.pull(window) } label: {
                 HStack(spacing: TouchTokens.Space.l) {
-                    Image(systemName: isPlaced ? onScreen.symbol : "macwindow")
+                    Image(systemName: pending ? "checkmark" : isPlaced ? onScreen.symbol : "macwindow")
                         .font(TouchTokens.Font.headline.font.weight(.regular))
-                        .foregroundStyle(isPlaced ? TouchTokens.Color.tint : .secondary)
+                        .foregroundStyle(pending || isPlaced ? TouchTokens.Color.tint : .secondary)
                         .frame(width: TouchTokens.Size.listIcon)
                     Text(askingClose ? "关闭此窗口？" : window.displayTitle)
                         .font(TouchTokens.Font.body.font)
@@ -116,7 +118,9 @@ private struct WindowRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
-            trailing
+            .accessibilityAddTraits(pending ? .isSelected : [])
+            .modifier(WindowTarget())
+            trailing.disabled(preparing)
         }
         .padding(.leading, TouchTokens.Space.l)
         .padding(.trailing, TouchTokens.Space.m)

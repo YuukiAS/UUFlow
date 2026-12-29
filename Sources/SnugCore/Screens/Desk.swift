@@ -13,8 +13,10 @@ import Foundation
 public final class Desk {
     public struct State: Equatable, Sendable {
         public var screen = ScreenSet.State.off
-        /// 首页可以先显示，搬窗、手势和实际点选仍等 display 就绪。
+        /// 屏已上线即可选窗。移窗与启动仍等布局还原。
         public var surface: DisplayID?
+        public var preparing: Bool { screen == .preparing && surface != nil }
+        public var pendingPick: Pick?
         public var actualFit: ScreenFit?
         /// 这块屏的行为（ScreenPlan 按型号的类别给）：界面按它决定有没有面板、手势翻不翻译
         public var behavior = ScreenBehavior.touchScreen
@@ -41,6 +43,20 @@ public final class Desk {
 
         public var display: DisplayID? { screen.display }
     }
+
+    public enum Pick: Equatable, Sendable {
+        case window(WindowInfo)
+        case app(AppInfo)
+
+        var work: Work {
+            switch self {
+            case .window(let window): .placing(window)
+            case .app(let app): .opening(app)
+            }
+        }
+    }
+
+    func stage(_ choice: Pick?) { state.pendingPick = choice }
 
     /// 要让用户知道的事，带上是哪个 App 的窗口。措辞归界面层
     public enum Notice: Equatable, Sendable {
@@ -109,8 +125,12 @@ public final class Desk {
     }
     var onChange: (() -> Void)?
     /// 这块屏还要不要：不要了（远程结束、关了开关、在手机上退出）就不再等 App 的新窗口，排在后面的撤屏不能干等
-    var wanted = true
-    var invalidated = false
+    var wanted = true {
+        didSet { if !wanted { stage(nil) } }
+    }
+    var invalidated = false {
+        didSet { if invalidated { stage(nil) } }
+    }
 
     private let env: DeskEnvironment
     private var screens: ScreenSet { env.screens }
@@ -181,7 +201,19 @@ public final class Desk {
     private var issued = 0
     private var selectionRevision = 0
     private var automaticRevision: Int?
-    private var stillSelected: Bool { automaticRevision == nil || automaticRevision == selectionRevision }
+    private var pickValid: (() -> Bool)?
+    var stillSelected: Bool {
+        (automaticRevision == nil || automaticRevision == selectionRevision) && (pickValid?() ?? true)
+    }
+
+    /// 只在串行队列内生效，清场和还原不依赖旧选择仍然有效。
+    func performPick(_ work: Work, ticket: Ticket?, whileValid valid: @escaping () -> Bool,
+                     _ body: () async -> Void) async {
+        pickValid = valid
+        defer { pickValid = nil }
+        if let ticket { await perform(ticket, body) }
+        else { await perform(work, body) }
+    }
 
     func cancelAutomaticSelection() {
         selectionRevision += 1
@@ -289,6 +321,7 @@ public final class Desk {
 
     func screenChanged(_ screen: ScreenSet.State) {
         if screen != .preparing {
+            if state.surface != screen.display { stage(nil) }
             state.surface = screen.display
             state.actualFit = screen.display == nil ? nil : screenFit
         }
@@ -308,7 +341,7 @@ public final class Desk {
     /// zoom 为 false：放的是在问用户的窗口（对话框、挂着 sheet 的文档），不调字号，按键会被对话框挡下。
     /// handover：从别的屏转过来（见 DeskSet.pull）
     func place(_ window: WindowInfo, zoom: Bool = true, from handover: Handover? = nil) async {
-        guard wanted, !invalidated else { return }
+        guard wanted, !invalidated, stillSelected else { return }
         guard behavior.touch else { return await bring(window, from: handover) }
         let started = timeline.now
         guard let display = readyDisplay(for: "放 \(window.label)") else {
@@ -320,7 +353,7 @@ public final class Desk {
             return
         }
         if var previous = parked[window.key] {
-            guard let look = await reach(window) else { return }
+            guard let look = await reach(window), stillSelected else { return }
             if look.minimized { await windows.setMinimized(window.key, false) }
             if screens.width(id) != previous.width || previous.settled?.matches(look.frame) != true {
                 guard await fill(&previous) != nil else {
@@ -348,6 +381,7 @@ public final class Desk {
         // 窗口已经在屏上了，剩下的只是调字号
         advance(to: .zooming)
         await timeline.sleep(Self.settleDelay)
+        guard stillSelected else { return }
         await changeZoom(by: steps)
     }
 
@@ -406,6 +440,7 @@ public final class Desk {
     private func land(_ next: inout Placement) async -> CGRect? {
         guard stillSelected else { await putBack(next.record); return nil }
         guard let got = await fill(&next) else {
+            guard stillSelected else { await putBack(next.record); return nil }
             let notice = await env.unreachable(next.window)
             Log.warn("\(next.window.label) 挪不上屏（\(Self.reason(notice, gone: "刚关了"))），放回去")
             await putBack(next.record)
@@ -475,7 +510,8 @@ public final class Desk {
     }
 
     private func activate(_ next: Placement) async -> Bool {
-        guard wanted, !invalidated, await windows.focus(next.window.key) else {
+        guard stillSelected, wanted, !invalidated else { return false }
+        guard await windows.focus(next.window.key) else {
             state.notice = await env.unreachable(next.window)
             return false
         }
@@ -621,8 +657,9 @@ public final class Desk {
     /// 换档没成时屏还是原来那一档，算出来的还是这一档，不会一直往上换。返回最后挪到的位置；挪不动（窗口关了、App 没响应）返回 nil
     @discardableResult
     private func fill(_ p: inout Placement) async -> CGRect? {
+        guard stillSelected else { return nil }
         await screens.setWidth(id, p.width)
-        guard let area = workArea, let got = await moveOnto(p.window, area) else { return nil }
+        guard stillSelected, let area = workArea, let got = await moveOnto(p.window, area) else { return nil }
         p.settled = got
         // App 关窗时存下的就是这个大小：窗口在 Snug 之外没了，凭它认出回来的是不是它
         p.record.filled = got
@@ -645,12 +682,14 @@ public final class Desk {
     /// 设着主屏时此刻的主屏可能就是这块屏，所以中转用原来那块
     private func moveOnto(_ window: WindowInfo, _ area: CGRect) async -> CGRect? {
         guard let first = await windows.move(window.key, to: area) else { return nil }
+        guard stillSelected else { return nil }
         if Self.landed(first, on: area) { return first }
         guard let home = screens.homeMainArea(), let staged = await windows.move(window.key, to: home.centered(first.size)),
               home.contains(CGPoint(x: staged.midX, y: staged.midY)) else {
             Log.warn("\(window.label) 没挪到屏上（实际 \(first.short)），挪到原主屏中转也不成")
             return nil
         }
+        guard stillSelected else { return nil }
         guard let got = await windows.move(window.key, to: area), Self.landed(got, on: area) else {
             Log.warn("\(window.label) 没挪到屏上（实际 \(first.short)），经原主屏中转仍挪不上")
             return nil
@@ -669,11 +708,14 @@ public final class Desk {
         guard screens.display(id) != nil, let p = placement else { return }
         // 先换档：App 一时读不到时 refill 什么都不做，档位也得对；换档触发的复查会在 App 恢复后补铺
         await screens.setWidth(id, p.width)
+        guard stillSelected else { return }
         await refill(because: "回到窗口")
+        guard stillSelected else { return }
         guard await windows.focus(p.window.key) else {
             state.notice = await env.unreachable(p.window)
             return
         }
+        guard stillSelected else { return }
         state.listVisible = false
         WorkspaceClock.mark("首个窗口已置前")
     }

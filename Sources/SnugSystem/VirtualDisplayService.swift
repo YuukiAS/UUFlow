@@ -29,7 +29,7 @@ public final class VirtualDisplayService: VirtualDisplays {
 
     public init(helper: URL) { self.helper = helper }
 
-    public func create(_ spec: ScreenSpec, _ fit: ScreenFit) async throws -> DisplayID {
+    public func create(_ spec: ScreenSpec, _ fit: ScreenFit, online: (DisplayID) -> Void = { _ in }) async throws -> (display: DisplayID, adjusted: Bool) {
         var madeAny = false
         for serial in spec.serials {
             guard let display = make(spec, serial: serial, fit: fit) else {
@@ -45,10 +45,12 @@ public final class VirtualDisplayService: VirtualDisplays {
                 _ = await retire(id)   // 没上线的屏，下没下线都换下一个身份
                 continue
             }
-            // 刚上线时模式还在变，等它定下来再看是哪一档
+            // 系统已能展示选窗页。模式稳定和核对宽度期间也可以浏览、搜索或选择。
+            online(id)
             try? await Task.sleep(for: .seconds(0.8))
-            if width(id) != fit.baseWidth { await setWidth(id, fit.baseWidth) }
-            return id
+            let adjusted = width(id) != fit.baseWidth
+            if adjusted { await setWidth(id, fit.baseWidth) }
+            return (id, adjusted)
         }
         throw madeAny ? ScreenError.neverOnline : ScreenError.createFailed
     }
@@ -190,7 +192,15 @@ public final class VirtualDisplayService: VirtualDisplays {
     }
 
     private func wait(_ id: DisplayID, online: Bool, timeout: TimeInterval) async -> Bool {
-        await poll(timeout: timeout, every: 0.25) { Self.isOnline(id) == online }
+        // 上线前几拍缩短采样间隔。慢屏和撤屏沿用原节奏，超时共用一个期限。
+        let start = ProcessInfo.processInfo.systemUptime
+        while Self.isOnline(id) != online {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            guard elapsed < timeout else { return false }
+            let interval = online && elapsed < 1.5 ? 0.05 : 0.25
+            try? await Task.sleep(for: .seconds(min(interval, timeout - elapsed)))
+        }
+        return true
     }
 
     /// 每隔 every 秒看一次，done 成立就返回 true；到了 timeout 还不成立返回 false

@@ -22,6 +22,16 @@ private let onePassword = installed("com.1password.1password", "1Password")
 
 @Suite("App 资源库 AppList")
 struct AppListTests {
+    @Test func firstAvailableWindowUnlessExplicitlySelected() {
+        let a = running(1, []), b = running(2, [window(2, 1)]), c = running(3, [window(3, 2)])
+        let apps = [a, b, c]
+        #expect(AppList.detail(apps, selected: nil, quitting: [], closing: []) == b)
+        #expect(AppList.detail(apps, selected: nil, quitting: [2], closing: []) == c)
+        #expect(AppList.detail(apps, selected: nil, quitting: [], closing: [b.windows[0].key]) == c)
+        #expect(AppList.detail(apps, selected: 1, quitting: [], closing: []) == a)
+        #expect(AppList.detail([a], selected: nil, quitting: [], closing: []) == a)
+    }
+
     @Test("拼写：中文转全拼、首字母；英文名就是它自己")
     func keys() {
         #expect(notesApp.keys.sortKey == "bei wang lu")

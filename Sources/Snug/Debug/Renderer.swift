@@ -25,6 +25,7 @@ enum Renderer {
 
     /// AppKit 控件（开关、步进器）ImageRenderer 画不出来，用 NSHostingView 的 cacheDisplay，按 2 倍像素
     private static func snapshot(_ sample: RenderSample, to dir: URL) -> Bool {
+        let started = ProcessInfo.processInfo.systemUptime
         let host = NSHostingView(rootView: sample.view().background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = NSAppearance(named: sample.dark ? .darkAqua : .aqua)
         let frame = NSRect(origin: .zero, size: sample.size ?? host.fittingSize)
@@ -38,7 +39,18 @@ enum Renderer {
         defer { window?.close() }
         host.frame = frame
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        if let probe = sample.targetProbe {
+            let deadline = Date().addingTimeInterval(0.3)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            } while Date() < deadline && !(probe.expected && probe.pages.hasVisibleTarget)
+            let elapsed = Int(1000 * (ProcessInfo.processInfo.systemUptime - started))
+            print("native-layout \(sample.name) target=\(probe.pages.hasVisibleTarget) elapsed_ms=\(elapsed)")
+            guard probe.pages.hasVisibleTarget == probe.expected else { return false }
+            RunLoop.main.run(until: deadline)
+        } else {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        }
         let size = host.bounds.size
         guard size.width > 0, size.height > 0,
               let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
@@ -93,6 +105,7 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func close(_ window: WindowInfo) {}
     func dismissNotice() {}
     func showList() {}
+    func cancelPick() {}
     func fold(_ folded: Bool) {}
     func useDesktop() {}
     func returnToPlaced() {}

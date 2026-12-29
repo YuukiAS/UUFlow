@@ -80,6 +80,13 @@ public struct SearchKeys: Equatable, Sendable {
 }
 
 public enum AppList {
+    public static func detail(_ apps: [RunningApp], selected: Int32?, quitting: Set<Int32>, closing: Set<WindowKey>) -> RunningApp? {
+        if let selected, let app = apps.first(where: { $0.pid == selected }) { return app }
+        return apps.first { app in
+            !quitting.contains(app.pid) && app.windows.contains { !closing.contains($0.key) }
+        } ?? apps.first
+    }
+
     /// 不给退出的 App：访达。同 Mac，它的菜单、程序坞里都没有「退出」（实测 11-14 terminate 能退掉，桌面图标跟着没了）
     private static let unquittableBundles: Set<String> = ["com.apple.finder"]
 

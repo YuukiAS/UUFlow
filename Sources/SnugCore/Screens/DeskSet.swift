@@ -22,6 +22,12 @@ public final class DeskSet {
         public var dismissed: Set<ScreenID> = []
         public var clearing = false
         public var suspended = false
+        /// 暂时读不到屏号时，不能把已知的异屏状态改成可操作。
+        public fileprivate(set) var reportedStream: DisplayID?
+
+        public func matchesStream(_ surface: DisplayID?) -> Bool {
+            reportedStream == nil || reportedStream == surface
+        }
 
         public init() {}
     }
@@ -82,13 +88,19 @@ public final class DeskSet {
         var snapshot: Desk.Snapshot
     }
     private var suspended: Suspension?
-    private var reportedStream: DisplayID?
+    private var streamRevision = 0
     public var touchInterruptionAge: TimeInterval? {
         guard workspace != nil else { return nil }
         guard let suspended, !suspended.confirmed else { return 0 }
         return timeline.now - suspended.since
     }
+    public var onSnapshot: (() -> Void)? {
+        get { screens.onSnapshot }
+        set { screens.onSnapshot = newValue }
+    }
     public var onWorkspaceChange: (() -> Void)?
+    /// 选择和真正执行之间可能隔着还原过程，执行时再向宿主确认权限。
+    public var mayOperate: () -> Bool = { true }
     private var pendingRecheck: Task<Void, Never>?
     /// 盯着退出、关窗请求的结果
     private let watcher: RequestWatcher
@@ -109,11 +121,28 @@ public final class DeskSet {
             guard let desk = self?.desks[id], desk.wanted, !desk.invalidated else { return }
             desk.prepareSurface(display, fit: fit)
         }
-        screens.onChange = { [weak self] in
-            guard let self else { return }
-            for (id, desk) in desks { desk.screenChanged(screens.states[id] ?? .off) }
-            scheduleResume()
+        screens.onChange = { [weak self] in self?.syncScreens() }
+    }
+
+    /// 旧屏离线可能晚于新屏上线。此时仍可改选，直到原位恢复后才放行。
+    private func syncScreens() {
+        for (id, desk) in desks {
+            let next = screens.states[id] ?? .off
+            let preparing = desk.state.preparing
+            if preparing && next.display != nil && screens.awaitingRetirement { continue }
+            let surface = desk.state.surface
+            desk.screenChanged(next)
+            guard preparing, next.display != nil, desk.state.pendingPick != nil else { continue }
+            let generation = workspaceGeneration
+            lane.run {
+                guard self.workspaceGeneration == generation, self.desks[id] === desk,
+                      let pending = desk.state.pendingPick else { return }
+                desk.stage(nil)
+                guard desk.state.display == surface, desk.state.listVisible else { return }
+                await self.execute(pending, on: desk)
+            }
         }
+        scheduleResume()
     }
 
     // MARK: 要哪些屏
@@ -232,14 +261,61 @@ public final class DeskSet {
 
     // MARK: 屏上的意图
 
-    /// 把这个窗口放上这块屏，原窗口保留在后台。正在退出的 App 的窗口不放：它退完会记住屏上那个窄位置。
-    /// 窗口正放在别的屏上就转过来；电脑屏只把窗口挪过来，不铺满、不调字号
-    public func pull(_ window: WindowInfo, on id: ScreenID) {
-        guard !state.quitting.contains(window.key.pid) else { return Log.info("\(window.app) 正在退出，不放 \(window.label)") }
-        guard let desk = desks[id], !desk.invalidated else { return }
-        let ticket = desk.begin(.placing(window))
-        lane.run { await desk.perform(ticket) { await self.place(window, on: desk) } }
+    /// 准备期只留最后一次选择。还原结束再与普通点选走同一条执行路径。
+    private func pick(_ choice: Desk.Pick, on id: ScreenID) {
+        guard let desk = desks[id], !desk.invalidated, desk.wanted, !state.suspended, !state.clearing,
+              !desk.behavior.touch || state.matchesStream(desk.state.surface), mayOperate() else { return }
+        if case .window(let window) = choice {
+            guard !state.quitting.contains(window.key.pid), !state.closing.contains(window.key) else { return }
+            WorkspaceClock.mark("首次选择窗口")
+        }
+        let generation = workspaceGeneration
+        let surface = desk.state.surface
+        if desk.state.preparing {
+            desk.stage(choice)
+            WorkspaceClock.mark("准备期间已选")
+        } else {
+            desk.stage(nil)
+            let ticket = desk.begin(choice.work)
+            let revision = streamRevision
+            lane.run {
+                guard self.workspaceGeneration == generation, self.desks[id] === desk,
+                      surface == nil || desk.state.display == surface,
+                      !desk.behavior.touch || self.streamRevision == revision else { return desk.cancel(ticket) }
+                await self.execute(choice, on: desk, ticket: ticket)
+            }
+        }
     }
+
+    private func execute(_ choice: Desk.Pick, on desk: Desk, ticket: Desk.Ticket? = nil) async {
+        let generation = workspaceGeneration
+        let revision = streamRevision
+        let display = desk.state.display
+        // 读窗口和应用列表会让出主线程。期间即使切走又切回，也不得继续旧请求。
+        let valid = {
+            guard self.workspaceGeneration == generation, desk.wanted, !desk.invalidated,
+                  !self.state.suspended, !self.state.clearing, self.mayOperate() else { return false }
+            if case .window(let window) = choice,
+               self.state.quitting.contains(window.key.pid) || self.state.closing.contains(window.key) { return false }
+            return !desk.behavior.touch || (self.streamRevision == revision && desk.state.display == display
+                                            && self.state.matchesStream(display))
+        }
+        guard valid() else {
+            if let ticket { desk.cancel(ticket) }
+            return
+        }
+        WorkspaceClock.mark("开始执行选择")
+        await desk.performPick(choice.work, ticket: ticket, whileValid: valid) {
+            switch choice {
+            case .window(let window): await self.place(window, on: desk)
+            case .app(let app): await self.openWindow(of: app, newWindowIn: nil, on: desk)
+            }
+        }
+    }
+
+    public func cancelPick(on id: ScreenID) { desks[id]?.stage(nil) }
+
+    public func pull(_ window: WindowInfo, on id: ScreenID) { pick(.window(window), on: id) }
 
     /// 跨屏的那一段在这里：窗口正放在别的屏上，转到手机、平板屏是原位记录跟着走（中间不还原一次）；
     /// 转到电脑屏先在原来那块屏上放回原位、缩回字号（电脑屏不调字号）。从电脑屏转走，原位记录同样跟着走。
@@ -270,14 +346,11 @@ public final class DeskSet {
     }
 
     /// 打开 App，等它的新窗口出来放上这块屏：没在跑就启动，在跑但没窗口就唤回（点在跑且有窗口的 App 是 pull，见 AppList.action）
-    public func open(_ app: AppInfo, on id: ScreenID) {
-        guard let desk = desks[id], !desk.invalidated else { return }
-        let ticket = desk.begin(.opening(app))
-        lane.run { await desk.perform(ticket) { await self.openWindow(of: app, newWindowIn: nil, on: desk) } }
-    }
+    public func open(_ app: AppInfo, on id: ScreenID) { pick(.app(app), on: id) }
 
     /// 给在跑的 App 新建一个窗口（菜单里的 ⌘N），放上这块屏：从出现起就是屏的宽度，终端不会因为尺寸剧变重排
     public func newWindow(_ app: RunningApp, on id: ScreenID) {
+        guard desks[id]?.state.preparing != true else { return }
         guard !state.suspended, !state.clearing, !state.quitting.contains(app.pid) else { return Log.info("\(app.app.name) 正在退出，不新建窗口") }
         guard let desk = desks[id], !desk.invalidated else { return }
         let ticket = desk.begin(.opening(app.app))
@@ -296,7 +369,7 @@ public final class DeskSet {
         if workspace != nil { clearWorkspace() }
         workspace = nil
         suspended = nil
-        reportedStream = nil
+        state.reportedStream = nil
         state.suspended = false
     }
 
@@ -308,7 +381,7 @@ public final class DeskSet {
                 workspaceGeneration += 1
                 forgetSession()
                 desk.cancelAutomaticSelection()
-                if suspended == nil { reportedStream = nil }
+                if suspended == nil { state.reportedStream = nil }
                 suspended = Suspension(since: timeline.now, snapshot: suspended?.snapshot ?? desk.snapshot)
                 onWorkspaceChange?()
             }
@@ -327,7 +400,13 @@ public final class DeskSet {
         }
         // 已按时确认身份。重建屏幕和窗口的耗时不再消耗重连期限。
         suspended?.confirmed = true
-        if let streamedDisplay { reportedStream = streamedDisplay }
+        if let streamedDisplay {
+            if let desk = desks[identity.id], desk.state.surface != streamedDisplay {
+                streamRevision += 1
+                desk.stage(nil)
+            }
+            state.reportedStream = streamedDisplay
+        }
         state.suspended = suspended != nil
         workspace = identity
         setWishes(incoming)
@@ -339,7 +418,7 @@ public final class DeskSet {
         guard suspended?.confirmed == true, let identity = workspace, let display = screens.display(identity.id),
               desks[identity.id]?.wanted == true else { return }
         // 已明确串流到别的屏幕时，空读不能推翻错屏证据，也不能无限延长期限。
-        if let reportedStream, reportedStream != display {
+        if !state.matchesStream(display) {
             suspended?.confirmed = false
             desks[identity.id]?.cancelAutomaticSelection()
             return
@@ -349,10 +428,10 @@ public final class DeskSet {
             guard self.workspace == identity, self.workspaceGeneration == generation,
                   let saved = self.suspended, saved.confirmed, let desk = self.desks[identity.id],
                   desk.wanted, !desk.invalidated, let display = desk.state.display,
-                  self.reportedStream == nil || self.reportedStream == display else { return }
+                  self.state.matchesStream(display) else { return }
             await desk.resume(saved.snapshot)
             if self.workspaceGeneration == generation, self.suspended?.confirmed == true, desk.wanted,
-               desk.state.display == display, self.reportedStream == nil || self.reportedStream == display {
+               desk.state.display == display, self.state.matchesStream(display) {
                 self.suspended = nil
                 self.state.suspended = false
             }
@@ -396,8 +475,7 @@ public final class DeskSet {
     /// 列表左上角的返回键：回到屏上的窗口。换档要一会儿，期间和放窗口一样显示「正在打开」、列表点不了
     public func returnToPlaced(on id: ScreenID) {
         guard let desk = desks[id], let placed = desk.state.placed else { return }
-        let ticket = desk.begin(.placing(placed.window))
-        lane.run { await desk.perform(ticket) { await desk.reveal() } }
+        pick(.window(placed.window), on: id)
     }
 
     /// 把屏上的窗口放回原位
@@ -436,6 +514,7 @@ public final class DeskSet {
     /// 放不回去就不退。请它退出后另起一个盯着：退完了就好；弹出「要存储吗」就把那个窗口放上发起的那块屏，在手机上就能选；
     /// 等满了还没退、也没有对话框，提示可以强制退出
     public func quit(_ app: RunningApp, from id: ScreenID) {
+        guard desks[id]?.state.preparing != true else { return }
         guard !state.suspended, !state.clearing, !state.quitting.contains(app.pid) else { return }
         desks[id]?.setNotice(nil)
         state.quitting.insert(app.pid)
@@ -466,6 +545,7 @@ public final class DeskSet {
 
     /// 强制退出（提示里的按钮）：未存储的内容会丢
     public func forceQuit(pid: Int32, app: String, from id: ScreenID) {
+        guard desks[id]?.state.preparing != true else { return }
         guard !state.suspended, !state.clearing else { return }
         let generation = workspaceGeneration
         desks[id]?.setNotice(nil)
@@ -482,6 +562,7 @@ public final class DeskSet {
     /// 不然按关闭按钮没反应（实测 11-14，不论在不在当前桌面空间）。之后另起一个盯着，同退出：
     /// 关掉了就好；问「要存储吗」或「还有进程在跑」就把它放上发起的那块屏；等满了还在、也没在问，提示无响应
     public func close(_ window: WindowInfo, from id: ScreenID) {
+        guard desks[id]?.state.preparing != true else { return }
         guard !state.suspended, !state.clearing, !state.closing.contains(window.key), !watcher.isWatching(.close(window.key)) else { return }
         desks[id]?.setNotice(nil)
         state.closing.insert(window.key)
@@ -534,7 +615,7 @@ public final class DeskSet {
         var before: Set<WindowKey> = []
         if let runningPid { before = Set(await windows.shownWindows(of: runningPid).map(\.key)) }
         // 异步读取期间控制端可能换手。发出不可撤回的打开请求前再核对。
-        guard desk.wanted, !desk.invalidated, !state.suspended, !state.clearing else { return }
+        guard desk.stillSelected, desk.wanted, !desk.invalidated, !state.suspended, !state.clearing, mayOperate() else { return }
         let pid: Int32
         if let running {
             guard await apps.newWindow(pid: running) else {
@@ -578,8 +659,10 @@ public final class DeskSet {
 
     private func awaitWindow(of pid: Int32, excluding known: Set<WindowKey>, within seconds: TimeInterval, for desk: Desk) async -> Awaited {
         let deadline = timeline.now + seconds
-        while desk.wanted && !desk.invalidated {
-            if let window = await windows.shownWindows(of: pid).first(where: { !known.contains($0.key) }) { return .appeared(window) }
+        while desk.wanted && !desk.invalidated && desk.stillSelected {
+            if let window = await windows.shownWindows(of: pid).first(where: { !known.contains($0.key) }) {
+                return desk.stillSelected ? .appeared(window) : .abandoned
+            }
             guard await apps.isRunning(pid: pid) else { return .appQuit }
             guard timeline.now < deadline else { return .timedOut }
             await timeline.sleep(Self.windowPoll)
@@ -667,6 +750,7 @@ public final class DeskSet {
     /// 屏幕配置变了（插拔外接屏、系统改模式、Snug 自己换档、撤掉的屏真下线了）：过一会儿检查各块屏还是不是该用的那一档、
     /// 窗口还铺不铺满；撤屏没办完的接着办
     public func displaysChanged() {
+        screens.displaysChanged()
         settleDisplays()
         guard desks.values.contains(where: { screens.display($0.id) != nil }) else { return }
         recheckGeneration += 1
@@ -715,7 +799,14 @@ public final class DeskSet {
     /// 远程结束、原屏在线且醒着时把撤屏前记下的模式写回永久配置。没事可做时什么都不做
     public func settleDisplays() {
         guard screens.owesSettling else { return }
-        lane.runCoalesced("settle") { await self.screens.settleDisplays() }
+        lane.runCoalesced("settle") {
+            let pending = self.screens.awaitingRetirement
+            await self.screens.settleDisplays()
+            if pending && !self.screens.awaitingRetirement {
+                if self.desks.values.contains(where: { $0.state.preparing }) { WorkspaceClock.mark("屏幕布局已恢复") }
+                self.syncScreens()
+            }
+        }
     }
 
     /// 有辅助功能权限后调用：上次 Snug 没来得及放回去的窗口，按还原账一笔一笔放回去（触屏一块屏一笔，电脑屏挪过来的窗口一个一笔，

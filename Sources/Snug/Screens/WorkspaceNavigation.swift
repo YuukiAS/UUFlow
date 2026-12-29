@@ -3,6 +3,7 @@ import SnugCore
 
 enum WorkspaceText {
     static let confirming = "正在确认控制端"
+    static let preparing = "屏幕就绪后打开"
     static let search = "搜索 App"
     static let home = "首页"
     static let chooseWindow = "选择窗口"

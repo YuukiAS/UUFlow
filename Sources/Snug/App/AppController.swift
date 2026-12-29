@@ -118,6 +118,15 @@ final class AppController: Sendable {
 
     /// 开始监控。有权限的话先把上次没放回去的窗口放回去
     func start() {
+        desks.mayOperate = { [weak self] in
+            guard let self else { return false }
+            return !state.quitting && state.accessibilityTrusted && AX.isTrusted
+        }
+        // 窗口原位快照优先占用辅助功能队列，随后利用建屏时间预读目录。
+        desks.onSnapshot = { [weak self] in
+            guard let self, !state.desks.suspended, !state.desks.clearing else { return }
+            catalog.want("preparing-touch")
+        }
         desks.onWorkspaceChange = { [weak self] in
             self?.catalog.reset()
             self?.screenshots.dismiss()
@@ -317,6 +326,11 @@ final class AppController: Sendable {
             coverWorkspace?()
         }
         state.desks = desks
+        // 建屏期间只读本会话的目录。面板接手后释放预读，断线和清场时不继续扫描。
+        if desks.suspended || desks.clearing ||
+           !desks.desks.values.contains(where: { $0.behavior.touch && $0.screen == .preparing }) {
+            catalog.release("preparing-touch")
+        }
         // 截图所在的屏没了：浮着的截图、裁剪中的、正给它截的一并收掉，不然下次连上还盖着旧截图
         screenshots.dismiss(outside: Set(desks.desks.compactMap { $0.value.display == nil ? nil : $0.key }))
         syncGestures()

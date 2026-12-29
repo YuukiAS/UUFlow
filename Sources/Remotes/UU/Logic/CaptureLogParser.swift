@@ -28,6 +28,9 @@ package struct CaptureLogRecord: Equatable, Sendable {
 
     /// 只在当前进程内配对采集启停，不写日志、不跨进程使用。
     let stream: UInt64?
+    // DateFormatter 只保留毫秒。屏幕枚举、停流和重建可能在同一毫秒内完成。
+    var submillisecond = 0
+    var instant: Date { date.addingTimeInterval(Double(submillisecond) / 1_000_000) }
 
     package init(date: Date, event: CaptureLogEvent, processID: pid_t? = nil, stream: UInt64? = nil) {
         self.date = date
@@ -63,7 +66,12 @@ package struct CaptureLogParser {
         if let process = object["processImagePath"] as? String, !process.hasSuffix("/" + UURemote.serverProcess) { return nil }
         let processID = (object["processID"] as? Int).flatMap(pid_t.init(exactly:))
         guard let event = Self.classify(message) else { return nil }
-        return CaptureLogRecord(date: date, event: event, processID: processID, stream: Self.stream(in: message))
+        var row = CaptureLogRecord(date: date, event: event, processID: processID, stream: Self.stream(in: message))
+        if let dot = stamp.firstIndex(of: ".") {
+            let fraction = stamp[stamp.index(after: dot)...].prefix(while: { $0.isNumber })
+            if fraction.count == 6 { row.submillisecond = Int(fraction.suffix(3)) ?? 0 }
+        }
+        return row
     }
 
     private static func stream(in message: String) -> UInt64? {

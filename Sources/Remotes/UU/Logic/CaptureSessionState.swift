@@ -17,19 +17,66 @@ package struct CaptureSessionState: Sendable {
     /// 终止事件之后等这么久，没有重新开始才算真的停了（加屏、撤屏等屏幕组合变化时 UU 会停流再重开）
     package static let restartGrace: TimeInterval = 3
 
-    private var active = false
-    private var streams: Set<UInt64> = []
-    private var primary: UInt64?
-    private var allStopped = false
-    private var pendingEndAt: Date?
-    private var lastDescribed: DisplayID?
-    private var captured: DisplayID?
-    /// 上次推流开始之后见过终止：没见过就是紧跟着起的第二路，不改 captured
-    private var stoppedSinceStart = true
+    // 只为乱序日志保留短尾。更早的记录折入基线，不能再由迟报改写。
+    private var checkpoint = Streams()
+    private var through: Date?
+    private var tail: [CaptureLogRecord] = []
+    private var current = Streams()
 
     package init() {}
 
     package mutating func apply(_ record: CaptureLogRecord) {
+        if let through, record.instant <= through { return }
+        if tail.last.map({ $0.instant < record.instant }) ?? true {
+            tail.append(record)
+            current.apply(record)
+        } else {
+            // 同一时刻不靠回调先后判断，先认开流，再认停止。
+            if record.event == .captureStarted || record.event == .captureStopped, tail.contains(record) { return }
+            let index = tail.firstIndex {
+                $0.instant > record.instant || ($0.instant == record.instant && $0.event == .captureStopped)
+            } ?? tail.endIndex
+            tail.insert(record, at: index)
+            current = checkpoint
+            for row in tail { current.apply(row) }
+        }
+        if tail.count > 256 {
+            for row in tail.prefix(128) { checkpoint.apply(row) }
+            through = tail[127].instant
+            tail.removeFirst(128)
+        }
+    }
+
+    package func isActive(at now: Date) -> Bool { current.isActive(at: now) }
+    package func streamingDisplay(at now: Date) -> DisplayID? {
+        isActive(at: now) ? current.captured : nil
+    }
+
+    package static func resumed(history: [CaptureLogRecord], live: [CaptureLogRecord], server: pid_t?,
+                                since start: Date? = nil) -> CaptureSessionState {
+        var state = CaptureSessionState()
+        guard let server else { return state }
+        let records = history.filter { $0.processID == server } + live.filter { $0.processID == server || $0.processID == nil }
+        for r in records.sorted(by: { $0.instant < $1.instant }) where r.instant >= (start ?? .distantPast) {
+            state.apply(r)
+        }
+        return state
+    }
+}
+
+private struct Streams: Sendable {
+    private var active = false
+    private var streams: Set<UInt64> = []
+    private var anonymous = false
+    private var primary: UInt64?
+    private var allStopped = false
+    private var pendingEndAt: Date?
+    private var lastDescribed: DisplayID?
+    private(set) var captured: DisplayID?
+    /// 上次推流开始之后见过终止：没见过就是紧跟着起的第二路，不改 captured
+    private var stoppedSinceStart = true
+
+    mutating func apply(_ record: CaptureLogRecord) {
         settle(before: record.date)
         switch record.event {
         case .displayDescribed(let id):
@@ -37,11 +84,14 @@ package struct CaptureSessionState: Sendable {
         case .captureStarted:
             if let key = record.stream {
                 guard streams.insert(key).inserted else { return }
+            } else {
+                anonymous = true
             }
             if !active || stoppedSinceStart {
                 captured = lastDescribed
                 primary = record.stream
             }
+            lastDescribed = nil
             allStopped = false
             stoppedSinceStart = false
             active = true
@@ -49,9 +99,9 @@ package struct CaptureSessionState: Sendable {
         case .encoderCreated:
             if !allStopped { pendingEndAt = nil }
         case .captureStopped, .encoderEnded:
-            if let key = record.stream, !streams.isEmpty {
+            if let key = record.stream {
                 guard streams.remove(key) != nil else { return }
-                if !streams.isEmpty {
+                if !streams.isEmpty || anonymous {
                     if primary == key {
                         primary = nil
                         captured = nil
@@ -63,6 +113,8 @@ package struct CaptureSessionState: Sendable {
             } else if !streams.isEmpty || allStopped {
                 // 帧状态、编码摘要及重复停流没有独立的结束权。只有最后一路明确停止才开宽限。
                 return
+            } else {
+                anonymous = false
             }
             stoppedSinceStart = true
             if active, pendingEndAt == nil { pendingEndAt = record.date }
@@ -71,33 +123,10 @@ package struct CaptureSessionState: Sendable {
         }
     }
 
-    package func isActive(at now: Date) -> Bool {
+    func isActive(at now: Date) -> Bool {
         guard active else { return false }
         guard let end = pendingEndAt else { return true }
-        return now.timeIntervalSince(end) <= Self.restartGrace
-    }
-
-    /// 此刻 UU 在推的屏；没在推流、或推流开始前没看到屏的描述时为 nil
-    package func streamingDisplay(at now: Date) -> DisplayID? {
-        isActive(at: now) ? captured : nil
-    }
-
-    /// 日志监听（重新）启动时：先按时间回放启动前的日志（UU 的常驻推流只在远程开头打一次「开始」，不回放就以为没在推），
-    /// 再接上启动后收到的；两段重叠的部分按时间去掉。
-    /// 启动前的日志只认 server（此刻的 UURemoteServer 进程）打的：进程崩溃时不留停流日志，上一个进程的「开始」
-    /// 永远等不到「停止」，放进来会一直算推流中。server 为 nil（没在运行）时启动前的日志一条不认
-    package static func resumed(history: [CaptureLogRecord], live: [CaptureLogRecord], server: pid_t?) -> CaptureSessionState {
-        var state = CaptureSessionState()
-        guard let server else { return state }
-        let records = history.filter { $0.processID == server }
-        for r in records { state.apply(r) }
-        let after = records.last?.date ?? .distantPast
-        let overlap = records.reversed().prefix { $0.date == after }
-        for r in live where r.date >= after && (r.processID == server || r.processID == nil) {
-            if r.date == after && overlap.contains(r) { continue }
-            state.apply(r)
-        }
-        return state
+        return now.timeIntervalSince(end) <= CaptureSessionState.restartGrace
     }
 
     /// 宽限已过的终止先落定，免得之后来的事件把一段早已结束的推流续上
@@ -105,6 +134,8 @@ package struct CaptureSessionState: Sendable {
         if active, !isActive(at: date) {
             active = false
             streams.removeAll()
+            anonymous = false
+            lastDescribed = nil
             primary = nil
             allStopped = false
             pendingEndAt = nil

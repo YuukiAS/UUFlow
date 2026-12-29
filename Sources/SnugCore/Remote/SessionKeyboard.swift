@@ -39,6 +39,11 @@ public struct SessionKeyboard: Equatable, Sendable {
         if !self.active { episodeID = UUID() }
         self.active = true
         observed = names.count == 1
+        if let name, !names.isEmpty, !names.contains(name) {
+            // 屏幕重连期可以跨换手，已授权的键盘增强只属于原控制端。
+            episodeID = UUID()
+            if selection != .off { selection = nil }
+        }
         if observed, let current = names.first {
             if current != name || platform != nil { lastPlatform = platform }
             name = current

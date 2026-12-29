@@ -45,6 +45,43 @@ private let stopCapture = " [INFO] -[SCStream stopCaptureWithCompletionHandler:]
 
 @Suite("推流日志 CaptureLogParser / CaptureSessionState")
 struct CaptureLogTests {
+    @Test func outOfOrderReuseAndTruncatedHistory() {
+        let base = ts("16:00:00.000")
+        func row(_ second: Double, _ event: CaptureLogEvent, _ stream: UInt64? = nil) -> CaptureLogRecord {
+            CaptureLogRecord(date: base.addingTimeInterval(second), event: event, processID: 8, stream: stream)
+        }
+        let later = base.addingTimeInterval(30)
+        let begin = row(1, .captureStarted, 1), stop = row(3, .captureStopped, 1)
+        let other = row(2, .captureStarted, 2)
+        let merged = CaptureSessionState.resumed(history: [begin, stop], live: [other, stop], server: 8)
+        #expect(merged.isActive(at: later))
+        let history = [row(0, .displayDescribed(79)), begin, stop, row(8, .captureStarted, 1)]
+        for events in [history + [row(3.1, .captureStopped, 1)], Array(history.reversed())] {
+            var s = CaptureSessionState()
+            for r in events { s.apply(r) }
+            #expect(s.isActive(at: later))
+            #expect(s.streamingDisplay(at: later) == nil)
+            s.apply(row(10, .captureStopped, 1))
+            s.apply(begin)
+            #expect(!s.isActive(at: later))
+        }
+        var orphan = CaptureSessionState()
+        orphan.apply(stop)
+        orphan.apply(begin)
+        #expect(!orphan.isActive(at: later))
+    }
+
+    @Test func anonymousStartIsNotOwnedByAnotherStream() {
+        let base = ts("16:00:00.000")
+        var s = CaptureSessionState()
+        s.apply(.init(date: base, event: .captureStarted))
+        s.apply(.init(date: base.addingTimeInterval(1), event: .captureStarted, stream: 8))
+        s.apply(.init(date: base.addingTimeInterval(2), event: .captureStopped, stream: 8))
+        #expect(s.isActive(at: base.addingTimeInterval(10)))
+        s.apply(.init(date: base.addingTimeInterval(11), event: .captureStopped))
+        #expect(!s.isActive(at: base.addingTimeInterval(15)))
+    }
+
     @Test func closingSecondaryTwiceDoesNotEndThePrimarySession() throws {
         let parser = CaptureLogParser()
         var state = CaptureSessionState()

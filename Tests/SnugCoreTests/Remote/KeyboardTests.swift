@@ -71,6 +71,27 @@ struct KeyboardTests {
         #expect(k == SessionKeyboard())
     }
 
+    @Test func handoverRetiresOnlyPositiveOverride() {
+        var k = SessionKeyboard()
+        for next in ["B", "C", "unknown"] {
+            k.observe(active: true, names: ["A"], bindings: rules)
+            k.select(.windows)
+            let previous = k.episodeID
+            k.observe(active: true, names: [], bindings: rules)
+            #expect(k.mode == .windows)
+            k.observe(active: true, names: [next], bindings: rules)
+            #expect(k.selection == nil)
+            #expect(k.episodeID != previous)
+            #expect(k.mode == (next == "B" ? .mac : .off))
+        }
+        k.select(.off)
+        k.observe(active: true, names: ["A"], bindings: rules)
+        #expect(k.mode == .off)
+        k.select(.mac)
+        k.observe(active: true, names: ["B", "C"], bindings: rules)
+        #expect(k.mode == .off)
+    }
+
     @Test func atomicHeartbeatAndRetry() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = dir.appendingPathComponent("state.json")

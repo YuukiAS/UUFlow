@@ -81,8 +81,8 @@ void Controller::present() {
         std::fflush(stdout);
     }
     displayed = router.view();
-    const auto name = !displayed.remote ? "" : sample ? "书桌 Mac" : label.c_str();
-    int message = sample ? 1 : isolated ? (rechecked ? 8 : 2) : sent ? 7 : reason;
+    const auto name = !router.ready() ? "" : sample ? "书桌 Mac" : label.c_str();
+    int message = sample ? 1 : isolated ? 2 : sent ? 7 : reason;
     uf_display(router.ready(), displayed.remote, sample, name, message);
 }
 
@@ -104,13 +104,11 @@ int Controller::process(int kind, int key, int flags) {
     case UF_RELEASE: pressed.reset(); return 0;
     case UF_CHOICE:
         refresh();
-        rechecked = true;
         if (router.choose(pressed.value_or(displayed))) sent = false;
         break;
     case UF_SAMPLE:
         if (!isolated) return 0;
         sample = !sample;
-        rechecked = false;
         if (sample) router.confirm(); else router.reset();
         break;
     case UF_MOUSE: router.cancelTap(); return 0;

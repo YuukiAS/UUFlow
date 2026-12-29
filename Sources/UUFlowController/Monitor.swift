@@ -16,7 +16,6 @@ final class Monitor {
     private var until: UInt64 = 0
     private var lastSent: UInt64?
     private var disabled = false
-    private var retried = false
     var pilot = Pilot(platform: .mac)
     var sample = false
     var onChange: () -> Void = {}
@@ -30,7 +29,7 @@ final class Monitor {
     var needsRestart: Bool { !isolated && (disabled || pilot.exhausted || Pilot.now >= until) }
     var message: String? {
         if sample { return T.preview }
-        if isolated { return retried ? T.recheckFailed : T.idle }
+        if isolated { return T.idle }
         if disabled { return AXIsProcessTrusted() ? T.unavailable : T.denied }
         if needsRestart { return pilot.exhausted && lastSent != nil ? T.lastRequest : T.done }
         if pilot.router.ready, let sent = lastSent, Pilot.now - sent < 2000 { return T.receipt }
@@ -39,15 +38,14 @@ final class Monitor {
 
     func toggleSample() {
         guard isolated else { return }
-        retried = false
         sample.toggle()
         if sample { pilot.router.confirm(T.sample) } else { pilot.invalidate(.ended) }
         onChange()
     }
 
     func action(_ displayed: ShortcutRouter) {
-        guard !needsRestart else { return }
-        if !sample { refresh(); retried = true }
+        guard !needsRestart, sample || !isolated else { return }
+        if !sample { refresh() }
         let before = pilot.router.destination
         pilot.choose(from: displayed)
         if before != pilot.router.destination { lastSent = nil }

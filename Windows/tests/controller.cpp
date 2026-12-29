@@ -23,7 +23,8 @@ int32_t uf_send_until(const int32_t* data, int32_t size, uint64_t deadline) {
 }
 void uf_display(int32_t valid, int32_t dest, int32_t demo, const char* name, int32_t code) {
     ready = valid; remote = dest; sample = demo; reason = code;
-    check(bool(*name) == remote, "label");
+    check(bool(*name) == ready, "label on confirmed target only");
+    if (sample) check(std::string_view(name) == "书桌 Mac", "sample target");
 }
 class Fake : public Probe {
 public:
@@ -66,6 +67,8 @@ int main(int argc, char** argv) try {
     Controller demo(probe);
     demo.process(UF_REFRESH);
     check(!ready && !remote && !sample, "isolation");
+    demo.process(UF_CHOICE);
+    check(reason == 2 && !ready, "fake isolated retry");
     demo.process(UF_PRESS);
     demo.process(UF_SAMPLE);
     demo.process(UF_CHOICE);

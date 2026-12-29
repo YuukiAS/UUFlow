@@ -70,5 +70,10 @@ if(WIN32)
   add_custom_command(TARGET UUFlow POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${icon}" "$<TARGET_FILE_DIR:UUFlow>/Controller.ico" VERBATIM)
   add_test(NAME panel COMMAND UUFlow --self-test)
-  set_tests_properties(identity panel PROPERTIES TIMEOUT 30)
+  add_executable(UUFlowTrial WIN32 src/main.cpp)
+  target_compile_definitions(UUFlowTrial PRIVATE UUFLOW_TRIAL_ONLY NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  target_link_libraries(UUFlowTrial PRIVATE tray controller)
+  add_dependencies(UUFlowTrial UUFlow) # 同目录复用托盘图标
+  add_test(NAME trial_panel COMMAND UUFlowTrial --self-test)
+  set_tests_properties(identity panel trial_panel PROPERTIES TIMEOUT 30)
 endif()

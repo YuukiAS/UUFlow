@@ -19,7 +19,7 @@ extension RenderSamples {
         if windows {
             states += [("caps-on", nil, true), ("caps-unknown", nil, true), ("lost-on", .lostFocus, false)]
         }
-        let height: CGFloat = windows ? 386 : 306
+        let height: CGFloat = windows ? 386 : 350
         return states.flatMap { tag, reason, remote in
             [false, true].map { dark in
                 let name = (windows ? "thinkpad-" : "neo-") + tag + (dark ? "-dark" : "")
@@ -30,7 +30,7 @@ extension RenderSamples {
                     example.confirm(target)
                     if remote { example.select(.remote) }
                     if let reason { example.reset(reason) }
-                    let showDetails = reason == nil || reason == .lostFocus
+                    let showDetails = reason == nil
                     let layout = switch tag {
                     case "held": windows ? T.retainedWindows : T.retained
                     case "other": windows ? T.mac : T.winLayout

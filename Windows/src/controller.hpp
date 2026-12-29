@@ -23,7 +23,7 @@ private:
     const uint64_t deadline;
     Router router;
     int reason = 6, count = 0, logged = 0, posted = 0;
-    bool sample = false, rechecked = false, stopped = false, sent = false;
+    bool sample = false, stopped = false, sent = false;
     Router::View displayed;
     std::optional<Router::View> pressed;
     std::optional<uint64_t> measured, drainStart;

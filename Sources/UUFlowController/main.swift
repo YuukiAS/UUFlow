@@ -11,7 +11,7 @@ final class Tray: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var quitting = false
     private var last = ""
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 350),
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 394),
                                 styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
 
     enum Mode { case standard, trial, menuTest, pilot }
@@ -121,13 +121,13 @@ final class Tray: NSObject, NSApplicationDelegate {
         let sample = monitor.sample
         panel.contentView = NSHostingView(rootView: VStack(spacing: 0) {
             ControllerPanel(router: router, device: self.monitor.isolated ? T.macDevice : (Host.current().localizedName ?? T.local),
-                            display: nil, mapping: nil, reasonText: text, trial: sample,
+                            display: nil, mapping: nil, reasonText: text, trial: sample, isolated: monitor.isolated,
                             needsRestart: monitor.needsRestart,
                             actionHandler: { [weak self] in
                                 guard let self, self.panel.isVisible else { return }
                                 self.monitor.action(router)
                             })
-                .frame(width: 344, height: 306)
+                .frame(width: 344, height: 350)
             Divider()
             HStack {
                 if monitor.isolated {
@@ -136,7 +136,7 @@ final class Tray: NSObject, NSApplicationDelegate {
                 Spacer()
                 Button(T.quit) { NSApp.terminate(nil) }
             }.buttonStyle(.plain).foregroundStyle(.primary).padding(.horizontal, 16).frame(height: 43)
-        }.frame(width: 344, height: 350).background(Color(nsColor: .controlBackgroundColor)))
+        }.frame(width: 344, height: 394).background(Color(nsColor: .controlBackgroundColor)))
     }
 
     func exercise(_ directory: URL) throws {
@@ -149,6 +149,7 @@ final class Tray: NSObject, NSApplicationDelegate {
             default: break
             }
             guard monitor.pilot.router.ready == !["idle","exit"].contains(name),
+                  monitor.pilot.router.target == (monitor.sample ? T.sample : nil),
                   (monitor.pilot.router.destination == .remote) == (name == "remote"),
                   let view = panel.contentView else { throw CocoaError(.validationMissingMandatoryProperty) }
             for (mode, suffix) in [(NSAppearance.Name.aqua, ""), (.darkAqua, "-dark")] {
@@ -180,6 +181,10 @@ case let rest where rest.allSatisfy({ $0.hasPrefix("-psn_") }): mode = .standard
 default: exit(2)
 }
 let tray = Tray(mode: mode)
+if mode == .pilot && tray.monitor.isolated {
+    FileHandle.standardError.write(Data((ControllerText.invalidProfile + "\n").utf8))
+    exit(11)
+}
 app.setActivationPolicy(.accessory)
 app.delegate = tray
 app.run()

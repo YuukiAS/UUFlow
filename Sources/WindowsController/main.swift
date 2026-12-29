@@ -13,7 +13,6 @@ final class WindowsController: @unchecked Sendable {
     private let pair: PilotPair?
     private var sample = false
     private var failed = false
-    private var rechecked = false
     private var sent: UInt64?
     private let deadline = Pilot.now + 300_000
     private let test: Bool
@@ -88,7 +87,7 @@ final class WindowsController: @unchecked Sendable {
     private func present() {
         let reason: Int32
         if sample { reason = 1 }
-        else if isolated { reason = rechecked ? 8 : 2 }
+        else if isolated { reason = 2 }
         else if failed { reason = 3 }
         else if ended { reason = 4 }
         else if pilot.router.reason == .lostFocus { reason = 5 }
@@ -96,7 +95,7 @@ final class WindowsController: @unchecked Sendable {
         else if sent != nil { reason = 7 }
         else { reason = 0 }
         displayed = pilot.router
-        let name = displayed.destination == .remote ? (displayed.target ?? "") : ""
+        let name = displayed.ready ? (displayed.target ?? "") : ""
         name.withCString { uf_display(displayed.ready ? 1 : 0, displayed.destination == .remote ? 1 : 0,
                                       sample ? 1 : 0, $0, reason) }
     }
@@ -110,12 +109,10 @@ final class WindowsController: @unchecked Sendable {
         case Int32(UF_RELEASE): pressed = nil; return 0
         case Int32(UF_CHOICE):
             refresh()
-            rechecked = true
             pilot.choose(from: pressed ?? displayed)
         case Int32(UF_SAMPLE):
             guard isolated else { return 0 }
             sample.toggle()
-            rechecked = false
             if sample { pilot.router.confirm("书桌 Mac") } else { drop(.ended) }
         case Int32(UF_QUIT): drop(.failure)
         case Int32(UF_MOUSE):

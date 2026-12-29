@@ -1,5 +1,20 @@
 # 在 Windows 上试用 UUFlow
 
+## 独立隔离版
+
+只想体验托盘时，使用单独交付的 `UUFlowTrial-win-x64.zip`。Windows 构建会将它放入 `Windows-evidence`。本机交叉构建的版本另标为 `UUFlowTrial-cross-x64.zip`，没有 Windows 原生自测记录。先核对交接中的 SHA-256，解压到空目录，保留同目录的图标和许可。运行下列 PowerShell 命令，遇到系统拦截就停止，不要关闭安全防护。
+
+```powershell
+$exe = Resolve-Path .\UUFlowTrial\UUFlowTrial.exe
+$test = Start-Process -FilePath $exe.Path -ArgumentList '--self-test' -PassThru
+if (!$test.WaitForExit(20000) -or $test.ExitCode -ne 0) { throw 'Tray self-test failed' }
+Start-Process -FilePath $exe.Path
+```
+
+点击通知区域的 UUFlow，开始隔离试用。查看「本机」和「可切到」的对象，点击「模拟切到远端 Mac」再回到本机。结束试用后退出 UUFlow。此版本不读取连接配置，拒绝 `--pilot`，不启用真实按键转发。退出后即可移走解压目录。不要同时运行两个托盘。
+
+## 完整控制端
+
 先在 [Windows x64 构建记录](https://github.com/YuukiAS/UUFlow/actions/workflows/windows.yml?query=branch%3Acodex%2Fuuflow-g1-g5-20261220) 找到指定提交的成功运行。下载同一次运行的 `UUFlow-win-x64.zip` 和 `Windows-evidence`。把后者解压到同一目录，保留应用压缩包。已有源码目录和旧版试验结果保持原样。试用电脑无需安装 Swift、Git 或开发工具。
 
 ## 核对和启动

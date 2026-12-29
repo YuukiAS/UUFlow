@@ -17,7 +17,7 @@ void uf_display(int32_t r, int32_t d, int32_t s, const char *label, int32_t why)
     remote = d;
     demo = s;
     reason = why;
-    assert(!!*label == d);
+    assert(!!*label == r);
 }
 int32_t uf_run(UFHandler callback, const char *title, const char *exe, const char *focus, int32_t test) {
     if (getenv("UF_EXPECT_PILOT")) {
@@ -34,7 +34,7 @@ int32_t uf_run(UFHandler callback, const char *title, const char *exe, const cha
     callback(UF_REFRESH, 0, 0);
     assert(!ready && !remote);
     callback(UF_CHOICE, 0, 0);
-    assert(!ready && !remote);
+    assert(!ready && !remote && reason == 2);
     callback(UF_PRESS, 0, 0);
     callback(UF_SAMPLE, 0, 0);
     callback(UF_REFRESH, 0, 0);

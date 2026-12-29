@@ -33,8 +33,8 @@ try {
     Invoke-Checked 'ctest' @('--test-dir',$tree,'-C','Release','--no-tests=error','--output-on-failure','-V') |
         Tee-Object -Variable transcript
     $summary = $transcript -join [Environment]::NewLine
-    foreach ($test in @('contract','callbacks','identity','panel','pointer_state','touchpad_state','inbound','host_pipe','workspace_pipe')) {
-        if ($summary -notmatch ("Test #\d+: " + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
+    foreach ($test in @('contract','callbacks','identity','panel','trial_panel','pointer_state','touchpad_state','inbound','host_pipe','workspace_pipe')) {
+        if ($summary -notmatch ("Test\s+#\s*\d+:\s+" + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
         Write-Result "$test=PASS"
     }
     foreach ($line in $transcript) {
@@ -75,6 +75,7 @@ try {
         }
     }
     Test-Binary $exe ''
+    Test-Binary "$bin\UUFlowTrial.exe" 'trial.'
     $stage = 'host'
     $receiver = Join-Path $bin 'UUFlowHost.exe'
     Test-Binary $receiver 'host.'
@@ -102,6 +103,18 @@ try {
         if ($loadCheck.ExitCode -ne 2) { throw 'Touchpad argument check failed' }
     } finally { $loadCheck.Dispose() }
     $stage = 'package'
+    $demo = Join-Path $root 'UUFlowTrial'
+    $null = New-Item -ItemType Directory -Path $demo
+    Copy-Item -LiteralPath "$bin\UUFlowTrial.exe","$bin\Controller.ico",'LICENSE','Windows/THIRD-PARTY.txt' -Destination $demo
+    $demoZip = Join-Path $root 'UUFlowTrial-win-x64.zip'
+    Compress-Archive -LiteralPath $demo -DestinationPath $demoZip
+    $demoTest = Join-Path $root 'trial-unpacked'
+    Expand-Archive -LiteralPath $demoZip -DestinationPath $demoTest
+    $demoExe = Join-Path $demoTest 'UUFlowTrial\UUFlowTrial.exe'
+    if (@(Get-ChildItem $demoTest -Recurse -File -Force).Count -ne 4 -or
+        (Get-FileHash -LiteralPath $demoExe).Hash -ne (Get-FileHash -LiteralPath "$bin\UUFlowTrial.exe").Hash) {
+        throw 'Trial archive mismatch'
+    }
     $zip = Join-Path $root 'UUFlow-win-x64.zip'
     Compress-Archive -LiteralPath $app -DestinationPath $zip
     $trial = Join-Path $root 'unpacked'
@@ -121,18 +134,21 @@ try {
         function Test-Entry([string]$Flags, [int]$Expected) {
             $info = [System.Diagnostics.ProcessStartInfo]::new($exe, $Flags)
             $info.UseShellExecute = $false
-            $info.WorkingDirectory = $app
+            $info.WorkingDirectory = Split-Path -Parent $exe
             $info.EnvironmentVariables.Remove('UUFLOW_CONTROLLER_PROFILE')
             $info.EnvironmentVariables.Remove('UUFLOW_PILOT')
             $proc = [System.Diagnostics.Process]::Start($info)
             try {
                 if (!$proc.WaitForExit(20000)) { $proc.Kill(); throw 'Entry timeout' }
                 if ($proc.ExitCode -ne $Expected) { throw "Entry exit $($proc.ExitCode)" }
-                Write-Result "$Flags exit=$Expected"
+                Write-Result "$([IO.Path]::GetFileName($exe)) $Flags exit=$Expected"
             } finally { $proc.Dispose() }
         }
         Test-Entry '--self-test' 0
         Test-Entry '--unknown' 2
+        Test-Entry '--pilot' 11
+        $exe = $demoExe
+        Test-Entry '--self-test' 0
         Test-Entry '--pilot' 11
     } finally {
         $env:Path = $saved
@@ -141,6 +157,9 @@ try {
     $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
     [System.IO.File]::WriteAllText("$zip.sha256", "$digest  UUFlow-win-x64.zip" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
     Write-Result "sha256=$digest"
+    $demoHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $demoZip).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$demoZip.sha256", "$demoHash  UUFlowTrial-win-x64.zip" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
+    Write-Result "trial.sha256=$demoHash"
     Write-Result 'unpacked=PASS hooks=off live=untested'
     $probeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $probe).Hash.ToLowerInvariant()
     Copy-Item -LiteralPath $probe -Destination $root

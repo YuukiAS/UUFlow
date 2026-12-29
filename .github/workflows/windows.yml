@@ -38,5 +38,6 @@ jobs:
             ${{ steps.build.outputs.folder }}/UUFlowPointer.exe
             ${{ steps.build.outputs.folder }}/UUFlowTouchpad.exe
             ${{ steps.build.outputs.folder }}/UUFlowHost.exe
+            ${{ steps.build.outputs.folder }}/UUFlowTrial-win-x64.zip
             ${{ steps.build.outputs.folder }}/*.sha256
           if-no-files-found: error

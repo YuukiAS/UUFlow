@@ -1,9 +1,12 @@
-#include "status.hpp"
+#include "controller.hpp"
 #include <windows.h>
 #include <shellapi.h>
+#ifndef UUFLOW_TRIAL_ONLY
+#include "status.hpp"
 #include <winrt/base.h>
 #include <filesystem>
 #include <fstream>
+#endif
 
 namespace {
 uu::Controller* application = nullptr;
@@ -15,6 +18,14 @@ int32_t dispatch(int32_t kind, int32_t vk, int32_t flags) noexcept {
     }
 }
 
+#ifdef UUFLOW_TRIAL_ONLY
+// 独立试用不链接真实会话查询，也不读取试验配置。唯一可选目标是面板内的示例。
+struct TrialProbe final : uu::Probe {
+    uint64_t now() override { return GetTickCount64(); }
+    void cancel() override {}
+    std::optional<uu::Proof> poll() override { return {}; }
+};
+#else
 std::wstring environment(const wchar_t* key) {
     std::wstring result(32768, L'\0');
     auto size = GetEnvironmentVariableW(key, result.data(), DWORD(result.size()));
@@ -33,6 +44,7 @@ std::optional<uu::Profile> load() {
     bytes.resize(size_t(input.gcount()));
     return uu::parseProfile(bytes);
 }
+#endif
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
@@ -44,6 +56,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     LocalFree(argv);
     if (argc != 1 && !test && !live) return 2;
 
+#ifdef UUFLOW_TRIAL_ONLY
+    if (live) return 11;
+    TrialProbe probe;
+    uu::Controller controller(probe);
+    application = &controller;
+    return uf_run(dispatch, "", "", "", test);
+#else
     uu::Profile profile;
     std::string pair;
     if (live) {
@@ -59,4 +78,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) try {
     uu::Controller controller(probe, pair, profile.label);
     application = &controller;
     return uf_run(dispatch, profile.window.c_str(), profile.executable.c_str(), profile.focusClass.c_str(), test);
+#endif
 } catch (...) { return 11; }

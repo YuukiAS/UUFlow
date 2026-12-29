@@ -212,7 +212,8 @@ static BOOL setup(void) {
     if (!background || !normal || !bold || !large) return FALSE;
     line[0] = control(L"STATIC", L"UUFlow", 46, 13, 165, 26, 0, 0, bold);
     line[1] = control(L"STATIC", L"按键转发待验", 213, 13, 111, 26, SS_RIGHT, 0, normal);
-    line[2] = control(L"STATIC", L"系统快捷键去向", 20, 55, 304, 23, 0, 0, normal);
+    line[2] = control(L"STATIC", L"系统快捷键去向", 20, 55, 114, 23, 0, 0, normal);
+    line[13] = control(L"STATIC", L"", 136, 55, 188, 23, SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, normal);
     line[3] = control(L"STATIC", L"", 20, 78, 304, 33, SS_ENDELLIPSIS | SS_NOPREFIX, 0, large);
     line[4] = control(L"STATIC", L"", 20, 111, 304, 41, SS_NOPREFIX, 0, normal);
     const wchar_t *keys[] = { L"画面来源", L"远端 Mac 按键映射", L"远端输入源", L"本机大写" };
@@ -221,7 +222,7 @@ static BOOL setup(void) {
         line[5+2*i] = control(L"STATIC", keys[i], 20, y, 175, 26, 0, 0, normal);
         line[6+2*i] = control(L"STATIC", L"待确认", 199, y, 125, 26, SS_RIGHT, 0, bold);
     }
-    for (int i=0; i<13; i++) if (!line[i]) return FALSE;
+    for (int i=0; i<14; i++) if (!line[i]) return FALSE;
     change = control(L"BUTTON", L"重新确认，保持本机", 16, 337, 312, 37, WS_TABSTOP, CHANGE, bold);
     if (!change) return FALSE;
     buttonProc = (WNDPROC)SetWindowLongPtrW(change, GWLP_WNDPROC, (LONG_PTR)guardButton);
@@ -242,6 +243,8 @@ void uf_display(int32_t ready, int32_t remote, int32_t demo, const char *name, i
     swprintf(headline, 630, L"%ls　%ls", remote ? L"远端" : L"本机", remote ? label : L"Windows");
     text(line[1], demo ? L"隔离试用" : L"按键转发待验");
     text(line[3], headline);
+    swprintf(headline, 630, L"可切到　%ls", label);
+    text(line[13], ready && !remote ? headline : L"");
     text(line[4], reason == 0 && remote ? L"只在远控窗口聚焦时生效" : reasons[reason >= 0 && reason <= 9 ? reason : 3]);
     if (!testing) {
         // 低级钩子在系统更新切换态之前触发，回到 UI 循环再读本机实际状态。
@@ -249,8 +252,11 @@ void uf_display(int32_t ready, int32_t remote, int32_t demo, const char *name, i
         if (localCaps != caps) { localCaps = caps; text(line[12], caps ? L"开启" : L"关闭"); }
     }
     BOOL ended = reason == 3 || reason == 4 || reason == 9;
-    EnableWindow(change, !ended);
-    text(change, ended ? L"请退出后重新打开" : !ready ? L"重新确认，保持本机" : remote ? L"Control    回到本机" : L"Control    切到远端 Mac");
+    EnableWindow(change, !ended && (!isolated || demo));
+    if (isolated && !!(GetWindowLongPtrW(change, GWL_STYLE) & WS_VISIBLE) != !!demo)
+        ShowWindow(change, demo ? SW_SHOWNA : SW_HIDE);
+    text(change, demo ? (remote ? L"模拟回到本机" : L"模拟切到远端 Mac") :
+         ended ? L"请退出后重新打开" : !ready ? L"重新确认，保持本机" : remote ? L"Control    回到本机" : L"Control    切到远端 Mac");
     if (sample) text(sample, demo ? L"结束隔离试用" : L"开始隔离试用");
     const wchar_t *tip = demo ? L"UUFlow    隔离试用" :
                          remote ? L"UUFlow    远端" : L"UUFlow    本机";
@@ -304,7 +310,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (LOWORD(wp) == SAMPLE && sample) dispatch(UF_SAMPLE, 0, 0);
-        if (LOWORD(wp) == CHANGE) dispatch(UF_CHOICE, 0, 0);
+        if (LOWORD(wp) == CHANGE && IsWindowEnabled(change)) dispatch(UF_CHOICE, 0, 0);
         return 0;
     case WM_CTLCOLORSTATIC:
         SetTextColor((HDC)wp, ink);
@@ -338,6 +344,10 @@ static BOOL exercise(void) {
     for (int i=0; i<4; i++) {
         SendMessageW(panel, WM_COMMAND, commands[i], 0);
         if (!GetWindowTextW(line[3], result, 256) || wcsncmp(result, i == 1 ? L"远端" : L"本机", 2)) return FALSE;
+        GetWindowTextW(line[13], result, 256);
+        if (wcscmp(result, i == 0 || i == 2 ? L"可切到　书桌 Mac" : L"")) return FALSE;
+        if (i != 3 && (!GetWindowTextW(change, result, 256) || wcsncmp(result, L"模拟", 2))) return FALSE;
+        if (!!IsWindowEnabled(change) != (i != 3)) return FALSE;
     }
     if (!GetWindowTextW(line[10], result, 256) || wcscmp(result, L"待确认")) return FALSE;
     return !active && !keyboard && !pointer && !foreground;

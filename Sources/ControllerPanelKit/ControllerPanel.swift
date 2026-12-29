@@ -9,6 +9,7 @@ package enum ControllerText {
     package static let stop = "结束隔离试用"
     package static let quit = "退出 UUFlow"
     package static let idle = "尚未指定远控窗口，快捷键留在本机"
+    package static let invalidProfile = "缺少有效的控制端配置或配对码，未启动按键试验。"
     package static let denied = "未获得辅助功能权限，快捷键留在本机"
     package static let unavailable = "无法读取快捷键，已回本机"
     package static let done = "试用已结束，已回本机"
@@ -35,6 +36,9 @@ package enum ControllerText {
     package static let mapping = "远端 Mac 按键映射"
     package static let toRemote = "切到远端 Mac"
     package static let toLocal = "回到本机"
+    package static let available = "可切到"
+    package static let demoRemote = "模拟切到远端 Mac"
+    package static let demoLocal = "模拟回到本机"
     package static let check = "重新确认，保持本机"
     package static let restart = "请退出后重新打开"
     package static let unknown = "待确认"
@@ -69,12 +73,13 @@ package struct ControllerPanel: View {
     let reasonText: String?
     let actionHandler: (() -> Void)?
     let trial: Bool
+    let isolated: Bool
     let needsRestart: Bool
 
     package init(router: ShortcutRouter, device: String, display: String?, mapping: String?,
                  recheck: @escaping () -> String? = { nil }, sizeFactor: CGFloat = 1,
                  failed: Bool = false, chord: Bool = false, reasonText: String? = nil,
-                 trial: Bool = false, needsRestart: Bool = false, actionHandler: (() -> Void)? = nil) {
+                 trial: Bool = false, isolated: Bool = false, needsRestart: Bool = false, actionHandler: (() -> Void)? = nil) {
         _router = State(initialValue: router)
         self.device = device
         self.display = display
@@ -85,6 +90,7 @@ package struct ControllerPanel: View {
         _chord = State(initialValue: chord)
         self.reasonText = reasonText
         self.trial = trial
+        self.isolated = isolated
         self.needsRestart = needsRestart
         self.actionHandler = actionHandler
     }
@@ -106,7 +112,8 @@ package struct ControllerPanel: View {
     }
 
     private var action: String {
-        needsRestart ? TextKey.restart : router.ready ? (remote ? TextKey.toLocal : TextKey.toRemote) : TextKey.check
+        if trial { return remote ? TextKey.demoLocal : TextKey.demoRemote }
+        return needsRestart ? TextKey.restart : router.ready ? (remote ? TextKey.toLocal : TextKey.toRemote) : TextKey.check
     }
 
     package var body: some View {
@@ -124,7 +131,13 @@ package struct ControllerPanel: View {
             .frame(height: 48)
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                Text(TextKey.route).foregroundStyle(.primary.opacity(0.82))
+                HStack {
+                    Text(TextKey.route).fixedSize()
+                    Spacer(minLength: 6)
+                    if !remote, router.ready, let target = router.target {
+                        Text(TextKey.available + "　" + target).lineLimit(1).truncationMode(.middle).help(target)
+                    }
+                }.foregroundStyle(.primary.opacity(0.82))
                 HStack(spacing: 12) {
                     Text(label).fixedSize()
                     Text(name).lineLimit(1).truncationMode(.middle).help(name)
@@ -140,47 +153,53 @@ package struct ControllerPanel: View {
             detail(TextKey.display, display)
             Divider().padding(.horizontal, 20)
             detail(TextKey.mapping, mapping)
+            Divider().padding(.horizontal, 20)
+            detail(TextKey.source, router.inputSource(at: sampleTick))
             if router.platform == .windows {
-                Divider().padding(.horizontal, 20)
-                detail(TextKey.source, router.inputSource(at: sampleTick))
                 Divider().padding(.horizontal, 20)
                 detail(TextKey.uppercase, router.localCaps.map { $0 ? TextKey.enabled : TextKey.disabled })
             }
-            Divider()
-            Button {
-                if let actionHandler { actionHandler(); return }
-                failed = false
-                chord = false
-                if router.ready {
-                    router.select(remote ? .local : .remote)
-                } else if let confirmed = recheck() {
-                    router.confirm(confirmed)
-                    failed = !router.ready
-                } else {
-                    failed = true
-                }
-            } label: {
-                HStack(spacing: 9) {
-                    if router.ready {
-                        Text(TextKey.key).padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    Text(action).fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .foregroundStyle(router.ready ? Color.primary : Color.white)
-                .background(router.ready ? Color.clear : Color(red: 0.03, green: 0.33, blue: 0.68),
-                            in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(needsRestart)
-            .accessibilityLabel(action)
-            .padding(.horizontal, 16)
-            .frame(maxHeight: .infinity)
+            if !isolated || trial {
+                Divider()
+                routeButton
+            } else { Spacer(minLength: 0) }
         }
         .font(.system(size: 14 * sizeFactor))
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var routeButton: some View {
+        Button {
+            if let actionHandler { actionHandler(); return }
+            failed = false
+            chord = false
+            if router.ready {
+                router.select(remote ? .local : .remote)
+            } else if let confirmed = recheck() {
+                router.confirm(confirmed)
+                failed = !router.ready
+            } else {
+                failed = true
+            }
+        } label: {
+            HStack(spacing: 9) {
+                if router.ready && !trial {
+                    Text(TextKey.key).padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+                }
+                Text(action).fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .foregroundStyle(router.ready && !trial ? Color.primary : Color.white)
+            .background(router.ready && !trial ? Color.clear : Color(red: 0.03, green: 0.33, blue: 0.68),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(needsRestart)
+        .accessibilityLabel(action)
+        .padding(.horizontal, 16)
+        .frame(maxHeight: .infinity)
     }
 
     private func detail(_ key: String, _ value: String?) -> some View {

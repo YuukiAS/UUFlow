@@ -71,6 +71,19 @@ struct CaptureLogTests {
         #expect(!orphan.isActive(at: later))
     }
 
+    @Test(arguments: [true, false])
+    func anonymousStopsBeforeNamed(_ explicit: Bool) throws {
+        var s = CaptureSessionState()
+        let base = ts("16:00:00.000")
+        s.apply(.init(date: base, event: .captureStarted))
+        s.apply(.init(date: base.addingTimeInterval(1), event: .captureStarted, stream: 9))
+        let line = explicit ? "-[SCStream stopCaptureWithCompletionHandler:]:100 <private>" : "Stopping stream due to stream frameStatus=7"
+        s.apply(try #require(CaptureLogParser().parse(line: message(line, at: "16:00:02.000000"))))
+        #expect(s.isActive(at: base.addingTimeInterval(7)))
+        s.apply(.init(date: base.addingTimeInterval(8), event: .captureStopped, stream: 9))
+        #expect(s.isActive(at: base.addingTimeInterval(12)) != explicit)
+    }
+
     @Test func anonymousStartIsNotOwnedByAnotherStream() {
         let base = ts("16:00:00.000")
         var s = CaptureSessionState()

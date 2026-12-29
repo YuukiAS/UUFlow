@@ -30,6 +30,7 @@ package struct CaptureLogRecord: Equatable, Sendable {
     let stream: UInt64?
     // DateFormatter 只保留毫秒。屏幕枚举、停流和重建可能在同一毫秒内完成。
     var submillisecond = 0
+    var frameStatus = false
     package var instant: Date { date.addingTimeInterval(Double(submillisecond) / 1_000_000) }
 
     package init(date: Date, event: CaptureLogEvent, processID: pid_t? = nil, stream: UInt64? = nil) {
@@ -67,6 +68,7 @@ package struct CaptureLogParser {
         let processID = (object["processID"] as? Int).flatMap(pid_t.init(exactly:))
         guard let event = Self.classify(message) else { return nil }
         var row = CaptureLogRecord(date: date, event: event, processID: processID, stream: Self.stream(in: message))
+        row.frameStatus = message.contains("Stopping stream due to")
         if let dot = stamp.firstIndex(of: ".") {
             let fraction = stamp[stamp.index(after: dot)...].prefix(while: { $0.isNumber })
             if fraction.count == 6 { row.submillisecond = Int(fraction.suffix(3)) ?? 0 }

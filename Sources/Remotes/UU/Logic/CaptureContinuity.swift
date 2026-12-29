@@ -29,10 +29,19 @@ package struct CaptureContinuity: Sendable {
 
     package init() {}
 
+    package mutating func interrupt() {
+        // 锁屏、休眠和采样超时只撤销输入许可。服务没有换代时不能忘记已释放的断言。
+        generation = UUID()
+        lastProof = nil
+        retired = retired || assertion != nil
+    }
+
     package mutating func sample(capture: Bool?, live: Bool, power: DisplayAssertion, now: TimeInterval) -> Bool {
         if case .held(let id) = power {
             if released == id { return false }
-            if retired || (assertion != nil && assertion != id) {
+            if retired && assertion == id && released == nil {
+                guard live else { return false }
+            } else if retired || (assertion != nil && assertion != id) {
                 // 不能用上一代的开流或在途读数给新断言作证。下一拍再接收新读数。
                 self = CaptureContinuity()
                 return false
@@ -59,6 +68,7 @@ package struct CaptureContinuity: Sendable {
         } else if power != .unknown {
             missingSince = nil
         }
+        if retired && assertion != nil { return false }
         if live && missingSince == nil {
             retired = false
             lastProof = now

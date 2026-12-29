@@ -49,6 +49,16 @@ import Testing
         }
     }
 
+    @Test(arguments: [110, 120])
+    func receiverPreservesEventOrder(_ third: UInt64) throws {
+        let pair = try #require(PilotPair("2143"))
+        var queue = PilotQueue(pair)
+        for (key, time) in zip(pair.keys(13), [100,120,third,130,140,150,160,170]) {
+            _ = queue.receive(key, now: time, delivered: 180, since: 99)
+        }
+        #expect((queue.next(at: 180) != nil) == (third == 120))
+    }
+
     @Test func receiveWhileVerifying() throws {
         let pair = try #require(PilotPair("2143"))
         var queue = PilotQueue(pair)

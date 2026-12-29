@@ -65,6 +65,20 @@ struct RemoteSessionTests {
         #expect(changes == (elapsed <= 60 ? [.resumed(controllers: ["A"])] : [.ended, .began(controllers: ["A"])]))
     }
 
+    @Test func failedHeartbeatPurgesInFlightRead() {
+        var s = RemoteSession()
+        _ = s.update([reading(present("A"))], now: at(0), uptime: 100)
+        s.revokeInput(uptime: 120)
+        #expect(s.observedControllers.isEmpty && s.inEpisode)
+        var pending = present("A")
+        pending.controllerReadStart = 119.6
+        _ = s.update([reading(pending)], now: at(20.5), uptime: 120.5)
+        #expect(s.observedControllers.isEmpty && s.inEpisode)
+        pending.controllerReadStart = 120.1
+        _ = s.update([reading(pending)], now: at(21), uptime: 121)
+        #expect(s.observedControllers == ["A"])
+    }
+
     @Test(arguments: [false, true])
     func lateReadCannotResume(explicitEnd: Bool) {
         var s = RemoteSession()

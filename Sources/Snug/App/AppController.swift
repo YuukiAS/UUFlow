@@ -261,6 +261,7 @@ final class AppController: Sendable {
         let clock = Date()
         if keyboardOutput.expired(at: clock) || lastKeyboardSample.map({ !(0..<20).contains(clock.timeIntervalSince($0)) }) == true {
             inputBlocked = true
+            session.revokeInput()
         }
         if changes.contains(.ended) { keyboard = SessionKeyboard() }
         if inputBlocked {

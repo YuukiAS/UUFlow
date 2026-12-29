@@ -107,11 +107,16 @@ public struct RemoteSession: Sendable {
     public mutating func endNow(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> SessionTransition? {
         guard episode.endNow() != nil else { return nil }
         clearOwner()
-        readBarrier = uptime
-        tracked = nil
+        revokeInput(uptime: uptime)
         Log.info(Self.endedNowLine)
         Log.info(SessionTransition.ended.logLine)
         return .ended
+    }
+
+    /// 撤销跨越心跳期限的识别结果，屏幕自己的重连计时继续。
+    public mutating func revokeInput(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        readBarrier = uptime
+        tracked = nil
     }
 
     public mutating func noteSelfInducedChange(at date: Date) {

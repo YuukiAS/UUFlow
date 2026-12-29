@@ -2,6 +2,7 @@
 public struct PilotPair: Sendable {
     private let rank: Int
     private var started: UInt64?
+    private var latest: UInt64 = 0
     private var buffer: [Int] = []
     public private(set) var lostFrame = false
     private var inbox = Pilot.Inbox()
@@ -53,10 +54,12 @@ public struct PilotPair: Sendable {
             cancel()
             buffer.append(code)
             started = now
+            latest = now
             return nil
         }
-        guard (14...20).contains(code), let started, now >= started, now - started <= 400,
+        guard (14...20).contains(code), let started, now >= latest, now - started <= 400,
               buffer.last != code else { cancel(); return nil }
+        latest = now
         buffer.append(code)
         guard buffer.count == Self.length else { return nil }
         defer { cancel() }

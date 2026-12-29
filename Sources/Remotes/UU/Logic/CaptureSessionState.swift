@@ -116,6 +116,11 @@ private struct Streams: Sendable {
                     return
                 }
                 allStopped = true
+            } else if anonymous, record.event == .captureStopped, !record.frameStatus, !streams.isEmpty {
+                // 只有匿名采集自己的明确停止才配这条开流。剩余具名流继续保活。
+                anonymous = false
+                if primary == nil { captured = nil; stoppedSinceStart = true }
+                return
             } else if !streams.isEmpty || allStopped {
                 // 帧状态、编码摘要及重复停流没有独立的结束权。只有最后一路明确停止才开宽限。
                 return

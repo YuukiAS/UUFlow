@@ -113,6 +113,33 @@ struct ContinuityTests {
         #expect(!log.isActive(at: start.addingTimeInterval(10)))
     }
 
+    @Test(arguments: [false, true])
+    func lockAndExpiryDoNotResurrectReleasedInput(_ duringAbsence: Bool) {
+        var link = CaptureContinuity()
+        _ = link.sample(capture: true, live: true, power: .held(7), now: 0)
+        _ = link.sample(capture: true, live: true, power: .absent, now: 1)
+        if !duringAbsence { _ = link.sample(capture: true, live: true, power: .absent, now: 4) }
+        let previous = link.generation
+        link.interrupt()
+        #expect(previous != link.generation)
+        _ = link.sample(capture: true, live: true, power: .unknown, now: 24)
+        #expect(link.retired)
+        #expect(link.sample(capture: true, live: true, power: .absent, now: 25) == false)
+        #expect(link.sample(capture: true, live: true, power: .held(7), now: 26) == false)
+        _ = link.sample(capture: true, live: true, power: .held(8), now: 27)
+        #expect(link.sample(capture: true, live: true, power: .held(8), now: 28) == true)
+    }
+
+    @Test func unlockingActiveSessionNeedsNewProof() {
+        var link = CaptureContinuity()
+        _ = link.sample(capture: true, live: true, power: .held(7), now: 0)
+        link.interrupt()
+        #expect(link.sample(capture: true, live: true, power: .unknown, now: 20) == false)
+        #expect(link.retired)
+        #expect(link.sample(capture: true, live: false, power: .held(7), now: 21) == false)
+        #expect(link.sample(capture: true, live: true, power: .held(7), now: 22) == true)
+    }
+
     @Test func reusedServerPID() {
         let d = Date(timeIntervalSince1970: 1234)
         let stale = CaptureLogRecord(date: d, event: .captureStarted, processID: 8, stream: 1)

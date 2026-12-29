@@ -56,8 +56,7 @@ package final class UURemoteAdapter: RemoteAdapter {
     private func resetInput() {
         controllers.reset()
         power = DisplayAssertionReader()
-        lastHeldSample = nil
-        continuity = CaptureContinuity()
+        continuity.interrupt()
     }
 
     package func sample(wallClock: Date) -> RemoteObservation {
@@ -67,10 +66,12 @@ package final class UURemoteAdapter: RemoteAdapter {
             !(0..<20).contains(now - $0.1) || !(0..<20).contains(wallClock.timeIntervalSince($0.0))
         } ?? false
         previousSample = (wallClock, now)
-        if server != captureLog.serverGeneration || expired {
+        if server != captureLog.serverGeneration {
             server = captureLog.serverGeneration
             resetInput()
-        }
+            continuity = CaptureContinuity()
+            lastHeldSample = nil
+        } else if expired { resetInput() }
         let pid = captureLog.serverPID
         let assertion = pid.map { power.poll(pid: $0, now: now) } ?? .unknown
         let overlay = UURemoteApp.overlayVisible()

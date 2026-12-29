@@ -21,7 +21,70 @@ enum WorkspaceTrial {
             return false
         }
         let results = ["sibling", "pull", "open", "other-missing", "target-missing"].map { picker($0) }
-        return results.allSatisfy { $0 } && header()
+        let libraryResults = ["partial", "restore", "empty", "unread", "no-match", "no-windows",
+                              "same-app", "partial-search", "partial-all", "initial", "initial-ready",
+                              "reopen-idle", "reopen-window"].map(library)
+        return results.allSatisfy { $0 } && libraryResults.allSatisfy { $0 } && header()
+    }
+
+    /// 电脑屏只模拟数据和操作回调。故意让另一个进程一直读不到窗口。
+    private static func library(_ kind: String) -> Bool {
+        let state = AppState()
+        let id = RenderSamples.computerID
+        state.config.screens = [ScreenConfig(id: id, orientation: .landscape, device: RenderSamples.air,
+                                             name: "试用屏", serials: [1])]
+        state.connection = .connected
+        state.accessibilityTrusted = true
+        state.streamedDisplay = 22
+        var desk = Desk.State()
+        desk.behavior = .computer
+        desk.screen = .ready(22)
+        let target = RenderSamples.windows[1]
+        let app = AppInfo(bundleID: "com.apple.Safari", name: target.app, path: nil)
+        let task = RunningApp(pid: target.key.pid, app: app, windows: kind == "no-windows" ? [] : [target])
+        let other = RunningApp(pid: 90, app: kind == "same-app" ? app : AppInfo(bundleID: "test.partial", name: "其他", path: nil), windows: [])
+        let partial = ["partial", "restore", "same-app", "partial-all", "partial-search"].contains(kind)
+        if kind == "restore" { desk.brought = [target.key] }
+        state.desks.desks[id] = desk
+        let catalog = AppCatalog(sample: kind == "initial" || kind == "reopen-idle" ? [] : [task], installed: kind == "empty" || kind == "unread" ? [] : [InstalledApp(app, english: "Safari")],
+                                 spots: kind == "restore" ? [target.key: .shown(22)] : [:],
+                                 loaded: !kind.hasPrefix("initial"),
+                                 appStatus: kind == "unread" ? .partial : .ready, missing: partial ? [other] : [])
+        if kind.hasPrefix("reopen-") {
+            catalog.wantLibrary(busy: false, spots: false)
+            catalog.releaseLibrary()
+            catalog.wantLibrary(busy: false, spots: false)
+        }
+        let model = LibraryModel()
+        model.target = id
+        model.source = partial && kind != "partial-all" || kind == "no-windows" ? .running : .all
+        if kind == "no-match" || kind == "partial-search" { model.query = "unrelated" }
+        var calls = [String]()
+        let host = NSHostingView(rootView: LibraryView(state: state, catalog: catalog, model: model,
+            place: { calls.append("place \($0.key)") }, putBack: { calls.append("restore \($0.key)") },
+            open: { calls.append("open \($0.bundleID)") }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        let controls = buttons(in: host)
+        let labels = controls.compactMap { $0.value(forKey: "accessibilityLabel") as? String }
+        let safari = controls.first { ($0.value(forKey: "accessibilityLabel") as? String)?.contains("Safari") == true }
+        let passed = switch kind {
+        case "partial", "same-app": labels.contains(WorkspaceText.retry) && press("放到这块屏", in: host) && calls == ["place \(target.key)"]
+        case "restore": labels.contains(WorkspaceText.retry) && press("还原", in: host) && calls == ["restore \(target.key)"]
+        case "empty": press(WorkspaceText.refresh, in: host) && calls.isEmpty
+        case "unread": press(WorkspaceText.retry, in: host) && !labels.contains(WorkspaceText.refresh)
+        case "no-match", "partial-search": press("清除搜索", in: host) && model.query.isEmpty && calls.isEmpty
+        case "partial-all": labels.contains(WorkspaceText.retry)
+        case "initial", "initial-ready", "reopen-idle", "reopen-window":
+            safari?.responds(to: NSSelectorFromString("isAccessibilityEnabled")) == true &&
+                safari?.value(forKey: "accessibilityEnabled") as? Bool == (kind == "initial-ready")
+        default: press("打开", in: host) && calls == ["open \(app.bundleID)"]
+        }
+        print("library", kind, passed, labels)
+        return passed
     }
 
     private static func header() -> Bool {
@@ -116,6 +179,13 @@ enum WorkspaceTrial {
         // SwiftUI 的无障碍节点提供 AppKit 方法，但不一定声明整个协议。
         var controls: [NSObject] = []
         func visit(_ item: NSObject) {
+            // 隐藏窗口的 NSOutlineRow 没有子节点。只访问已经布局的单元格，不为试验生成新行。
+            if let table = item as? NSTableView {
+                for index in 0..<table.numberOfRows {
+                    if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) { visit(cell) }
+                }
+                return
+            }
             if item.responds(to: NSSelectorFromString("accessibilityRole")),
                item.value(forKey: "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue,
                item.responds(to: NSSelectorFromString("accessibilityLabel")) {

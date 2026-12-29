@@ -33,21 +33,52 @@ struct LibraryView: View {
     private var targetDisplay: DisplayID? { model.target.flatMap { state.desks.desks[$0]?.display } }
     private var targetName: String? { model.target.flatMap { state.screen($0)?.name } }
 
+    private struct Target: Equatable {
+        let screen: ScreenID
+        let display: DisplayID
+        let revision: Int
+    }
+
+    private var target: Target? {
+        guard let id = model.target, let display = targetDisplay, state.libraryScreens.contains(id),
+              !state.quitting, state.watching(id), state.connection == .connected || state.previewing,
+              state.desks.matchesStream(display) else { return nil }
+        return Target(screen: id, display: display, revision: state.workspaceRevision)
+    }
+
+    private func available(_ snapshot: Target?) -> Bool {
+        guard let snapshot, snapshot == target, state.accessibilityTrusted else { return false }
+        return state.desks.desks[snapshot.screen]?.work == nil && state.desks.action == nil
+    }
+
     var body: some View {
         NavigationSplitView {
             List(selection: $model.source) {
-                Label("运行中", systemImage: "macwindow").badge(withWindows.count).tag(LibraryModel.Source.running)
+                Label("运行中", systemImage: "macwindow").badge(catalog.running.count).tag(LibraryModel.Source.running)
                 Label("全部 App", systemImage: "square.grid.2x2").badge(catalog.installed.count).tag(LibraryModel.Source.all)
             }
             .navigationSplitViewColumnWidth(MacTokens.Size.librarySidebar)
         } detail: {
             Group {
-                switch model.source {
-                case .running: running
-                case .all: all
+                if target == nil {
+                    ContentUnavailableView("等待连接到这块屏", systemImage: "display")
+                } else if !state.accessibilityTrusted {
+                    ContentUnavailableView("需要辅助功能权限", systemImage: "accessibility")
+                } else {
+                    switch model.source {
+                    case .running: running
+                    case .all: all
+                    }
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { banner }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if target != nil && state.accessibilityTrusted {
+                    VStack(spacing: 0) { banner; progress }
+                }
+            }
+            .onChange(of: model.target.flatMap { state.desks.desks[$0]?.retryApp }) { _, app in
+                if target != nil, let app { catalog.refreshAfterFailure(app) }
+            }
             .navigationTitle("App 资源库")
             .navigationSubtitle(targetName.map { "放到「\($0)」" } ?? "电脑屏都不在")
         }
@@ -79,37 +110,81 @@ struct LibraryView: View {
         }
     }
 
-    /// 有窗口的才列：电脑屏上要的是把窗口拉过来，没窗口的 App 在「全部 App」里点开
-    private var withWindows: [RunningApp] { catalog.running.filter { !$0.windows.isEmpty } }
+    private var stage: CatalogProgress.Stage {
+        if model.source == .running { return catalog.progress.windows }
+        if catalog.progress.partial { return .partial }
+        return catalog.progress.ready ? .ready : .reading
+    }
+
+    @ViewBuilder private var progress: some View {
+        if stage != .ready {
+            HStack {
+                if stage == .partial {
+                    Text(WorkspaceText.partial)
+                    Spacer()
+                    Button(WorkspaceText.retry) { catalog.retryMissing() }
+                } else {
+                    ProgressView().controlSize(.small)
+                    Text(model.source == .all && catalog.progress.apps == .reading ? WorkspaceText.readingApps : WorkspaceText.loading)
+                    Spacer()
+                }
+            }.bannerStyle()
+        }
+    }
+
+    @ViewBuilder private var empty: some View {
+        if model.source == .all && catalog.installed.isEmpty && catalog.progress.apps == .ready {
+            ContentUnavailableView {
+                Label(WorkspaceText.noApps, systemImage: "square.grid.2x2")
+            } actions: {
+                Button(WorkspaceText.refresh) { catalog.reloadEmpty() }
+            }
+        } else if !query.isEmpty {
+            ContentUnavailableView {
+                Label(stage == .ready ? "无结果" : "已读取的内容中暂无匹配", systemImage: "magnifyingglass")
+            } actions: {
+                Button("清除搜索") { model.query = "" }
+            }
+        } else if stage == .partial {
+            ContentUnavailableView(model.source == .all ? "未能读取应用列表" : "未能读取窗口列表",
+                                   systemImage: "exclamationmark.triangle",
+                                   description: Text("请点上方的「重试」，或切换左侧分类。"))
+        } else if stage == .ready {
+            ContentUnavailableView("没有正在运行的 App", systemImage: "macwindow")
+        } else { Color.clear }
+    }
 
     @ViewBuilder private var running: some View {
-        // 搜索：App 名对上的整个 App、标题对上的窗口各自列出
-        let apps: [RunningApp] = query.isEmpty ? withWindows : {
-            let found = AppList.search(query, installed: [], running: withWindows)
-            let ids = Set(found.apps.map(\.bundleID))
-            let windows = Set(found.windows.map(\.key))
-            return withWindows.compactMap { app in
-                if ids.contains(app.app.bundleID) { return app }
-                var only = app
-                only.windows = app.windows.filter { windows.contains($0.key) }
-                return only.windows.isEmpty ? nil : only
-            }
-        }()
-        if !catalog.loaded {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if apps.isEmpty {
-            ContentUnavailableView(query.isEmpty ? "没有正在运行的 App" : "无结果", systemImage: "macwindow")
+        let matches = query.isEmpty ? nil : AppList.search(query, installed: [], running: catalog.running)
+        let ids = Set(matches?.apps.map(\.bundleID) ?? [])
+        let keys = Set(matches?.windows.map(\.key) ?? [])
+        let apps = catalog.running.filter { task in
+            matches == nil || ids.contains(task.app.bundleID) || task.windows.contains { keys.contains($0.key) }
+        }
+        if apps.isEmpty {
+            empty
         } else {
             List {
                 ForEach(apps) { app in
+                    let rows = app.windows.filter { matches == nil || keys.contains($0.key) }
+                    let readable = catalog.readable(app)
                     Section {
-                        ForEach(app.windows) { window in windowRow(window).listRowSeparator(.hidden) }
+                        if rows.isEmpty {
+                            windowless(app, readable: readable)
+                        } else {
+                            ForEach(rows) { window in
+                                windowRow(window, app: app).listRowSeparator(.hidden)
+                            }
+                        }
                     } header: {
                         HStack(spacing: MacTokens.Space.s) {
-                            Image(nsImage: catalog.icon(for: app.app)).resizable().frame(width: MacTokens.Size.libraryRowIcon, height: MacTokens.Size.libraryRowIcon)
+                            Image(nsImage: catalog.icon(for: app.app)).resizable()
+                                .frame(width: MacTokens.Size.libraryRowIcon, height: MacTokens.Size.libraryRowIcon)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(app.app.name).font(.headline).foregroundStyle(.primary)
-                                Text(app.windowSummary).font(.callout).foregroundStyle(.secondary)
+                                Text(!readable ? WorkspaceText.partial : rows.count < app.windows.count
+                                     ? "匹配 \(rows.count) 个，共 \(app.windows.count) 个窗口" : app.windowSummary)
+                                    .font(.callout).foregroundStyle(.primary.opacity(0.8))
                             }
                         }
                     }
@@ -118,24 +193,57 @@ struct LibraryView: View {
         }
     }
 
-    private func windowRow(_ window: WindowInfo) -> some View {
+    private func windowless(_ task: RunningApp, readable: Bool) -> some View {
+        let snapshot = target
+        // 旧的无窗行不能在同应用新窗口出现后把它挪过来。
+        let canOpen = {
+            available(snapshot) && catalog.progress.canReturn(task.app)
+                && catalog.running.contains(task) && !state.desks.quitting.contains(task.pid)
+                && AppList.action(for: task.app, running: catalog.running) == .open(task.app)
+        }
+        return HStack {
+            if readable {
+                Text(task.app.name).lineLimit(1)
+                Spacer()
+                Button("打开") {
+                    guard canOpen() else { return }
+                    open(task.app)
+                }.disabled(!canOpen())
+            } else {
+                Text("窗口待确认")
+            }
+        }
+    }
+
+    private func windowRow(_ window: WindowInfo, app: RunningApp) -> some View {
+        let snapshot = target
         let spot = catalog.spots[window.key] ?? .hidden
         let here = targetDisplay.map { spot == .shown($0) } == true
         // 在这块屏的全屏空间里：「放到这块屏」会退出全屏、挪到眼前，按钮照实说
         let hiddenFullScreen = targetDisplay.map { spot == .fullScreen($0) } == true && !window.minimized
         // Snug 挪过来、还记着原处的：在这块屏上就能还原（在这块屏上直接开的窗口没有原处可回）
         let restorable = model.target.flatMap { state.desks.desks[$0]?.brought.contains(window.key) } == true
+        let valid = {
+            available(snapshot) && catalog.readable(app)
+                && !state.desks.closing.contains(window.key) && !state.desks.quitting.contains(app.pid)
+                && (catalog.spots[window.key] ?? .hidden) == spot
+                && catalog.running.contains { $0.pid == app.pid && $0.app == app.app && $0.complete && $0.windows.contains(window) }
+        }
         return HStack(spacing: MacTokens.Space.s) {
             Image(systemName: "macwindow").foregroundStyle(.secondary)
             Text(window.displayTitle).lineLimit(1)
             Spacer(minLength: MacTokens.Space.m)
-            Text(locationText(window, spot, here: here, hiddenFullScreen: hiddenFullScreen)).font(.callout).foregroundStyle(.secondary)
+            Text(locationText(window, spot, here: here, hiddenFullScreen: hiddenFullScreen)).font(.callout).foregroundStyle(.primary.opacity(0.8))
             if !here {
-                Button(hiddenFullScreen ? "退出全屏" : "放到这块屏") { place(window) }
-                    .disabled(targetDisplay == nil || state.desks.closing.contains(window.key))
+                Button(hiddenFullScreen ? "退出全屏" : "放到这块屏") {
+                    guard valid() else { return }
+                    place(window)
+                }.disabled(!valid())
             } else if restorable {
-                Button("还原") { putBack(window) }
-                    .disabled(state.desks.closing.contains(window.key))
+                Button("还原") {
+                    guard valid(), let snapshot, state.desks.desks[snapshot.screen]?.brought.contains(window.key) == true else { return }
+                    putBack(window)
+                }.disabled(!valid())
             }
         }
         .frame(minHeight: MacTokens.Size.rowMinHeight - MacTokens.Space.s)
@@ -154,13 +262,18 @@ struct LibraryView: View {
 
     @ViewBuilder private var all: some View {
         let apps = query.isEmpty ? catalog.installed.map(\.app) : AppList.search(query, installed: catalog.installed, running: []).apps
-        if catalog.installed.isEmpty {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        let snapshot = target
+        if apps.isEmpty {
+            empty
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: MacTokens.Size.libraryGridItem), spacing: MacTokens.Space.m)], spacing: MacTokens.Space.l) {
                     ForEach(apps, id: \.bundleID) { app in
-                        Button { open(app) } label: {
+                        Button {
+                            guard available(snapshot), catalog.canSelect(app),
+                                  catalog.installed.contains(where: { $0.app == app }) else { return }
+                            open(app)
+                        } label: {
                             VStack(spacing: MacTokens.Space.xs) {
                                 Image(nsImage: catalog.icon(for: app)).resizable().frame(width: MacTokens.Size.libraryGridIcon, height: MacTokens.Size.libraryGridIcon)
                                 Text(app.name).font(.callout).lineLimit(1)
@@ -170,7 +283,7 @@ struct LibraryView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(targetDisplay == nil)
+                        .disabled(!available(snapshot) || !catalog.canSelect(app))
                     }
                 }
                 .padding(MacTokens.Space.xl)
@@ -211,7 +324,6 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     /// 每打开一次、关掉一次都换一个代号：跟踪用的观察登记触发时代号对不上就不再续，不用去猜窗口还开没开着
     private var generation = 0
-    private static let owner = "library"
 
     init(state: AppState, catalog: AppCatalog, intents: @escaping (ScreenID) -> any TouchIntents) {
         self.state = state
@@ -298,15 +410,15 @@ final class LibraryWindowController: NSObject, NSWindowDelegate {
         let source = model.source
         if state.libraryScreens.contains(target), state.watching(target), window?.isMiniaturized == false {
             // 这块屏正在放窗口、打开 App：同屏上的面板，这时不为它刷（和搬窗口排同一条队）
-            catalog.want(Self.owner, busy: state.desks.desks[target]?.work != nil, spots: source == .running)
+            catalog.wantLibrary(busy: state.desks.desks[target]?.work != nil, spots: source == .running)
         } else {
-            catalog.release(Self.owner)
+            catalog.releaseLibrary()
         }
     }
 
     func windowWillClose(_ notification: Notification) {
         generation += 1
-        catalog.release(Self.owner)
+        catalog.releaseLibrary()
     }
 
     // 最小化、还原不经过 AppState，观察登记看不到，在这里补一次

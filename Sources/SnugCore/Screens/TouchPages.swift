@@ -86,8 +86,9 @@ package struct CatalogProgress: Equatable {
         unread.insert(app.bundleID)
     }
     package func canReturn(_ app: AppInfo) -> Bool {
-        windows != .reading && !unread.contains(app.bundleID) && canOpen(app)
+        windows != .reading && canUseWindows(of: app)
     }
+    package func canUseWindows(of app: AppInfo) -> Bool { !unread.contains(app.bundleID) && canOpen(app) }
     package func canOpen(_ app: AppInfo) -> Bool { !rechecking.contains(app.bundleID) }
     package init() {}
 }

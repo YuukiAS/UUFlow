@@ -693,35 +693,35 @@ enum RenderSamples {
     // MARK: 电脑屏的 App 资源库
 
     private static var library: [RenderSample] {
-        let notice = RenderSample(name: "library-notice", size: CGSize(width: MacTokens.Size.LibraryWindow.width,
-                                                                       height: MacTokens.Size.LibraryWindow.height), inWindow: true) {
-            let s = sampleState()
-            s.config.screens[2].enabled = true
-            connected(s)
-            s.desks.desks[computerID]?.notice = .windowUnresponsive(app: "Safari")
-            let model = LibraryModel()
-            model.target = computerID
-            return AnyView(LibraryView(state: s, catalog: AppCatalog(sample: running, installed: installed), model: model,
-                                       place: { _ in }, putBack: { _ in }, open: { _ in }))
-        }
-        return [notice] + [false, true].flatMap { dark in
-            [LibraryModel.Source.running, .all].map { source in
-                RenderSample(name: "library-\(source == .running ? "running" : "all")\(dark ? "-dark" : "")", dark: dark,
-                             size: CGSize(width: MacTokens.Size.LibraryWindow.width, height: MacTokens.Size.LibraryWindow.height), inWindow: true) {
-                    let s = sampleState()
-                    s.config.screens[2].enabled = true
-                    connected(s)
-                    // htop 是挪到这块电脑屏上的（能还原），其余在内建屏、已最小化
-                    let main = CGMainDisplayID()
-                    let spots: [WindowKey: WindowSpot] = [windows[0].key: .shown(main), windows[1].key: .shown(main),
-                                                          windows[3].key: .shown(main), windows[4].key: .shown(22)]
-                    let model = LibraryModel()
-                    model.target = computerID
-                    model.source = source
-                    s.desks.desks[computerID]?.brought = [windows[4].key]
-                    let catalog = AppCatalog(sample: running, installed: installed, spots: spots)
-                    return AnyView(LibraryView(state: s, catalog: catalog, model: model, place: { _ in }, putBack: { _ in }, open: { _ in }))
-                }
+        // 普通桌面的资源库必须绑定已就绪的电脑屏，否则预览永远禁用且看不到还原入口。
+        let samples = ["notice", "partial", "empty", "unread", "no-match", "title", "no-windows"]
+        return (samples + ["running", "running-dark", "all", "all-dark"]).map { name in
+            RenderSample(name: "library-" + name, dark: name.hasSuffix("-dark"),
+                         size: CGSize(width: MacTokens.Size.LibraryWindow.width, height: MacTokens.Size.LibraryWindow.height),
+                         inWindow: true) {
+                let s = sampleState()
+                s.config.screens[2].enabled = true
+                s.connection = .connected
+                s.streamedDisplay = 22
+                var desk = Desk.State()
+                desk.behavior = .computer
+                desk.screen = .ready(22)
+                desk.brought = [windows[4].key]
+                if name == "notice" { desk.notice = .windowUnresponsive(app: "Safari") }
+                s.desks.desks[computerID] = desk
+                let model = LibraryModel()
+                model.target = computerID
+                if name.hasPrefix("all") || ["empty", "unread", "no-match"].contains(name) { model.source = .all }
+                if name == "no-match" { model.query = "无匹配示例" }
+                if name == "title" { model.query = "htop" }
+                let main = CGMainDisplayID()
+                let spots: [WindowKey: WindowSpot] = [windows[0].key: .shown(main), windows[1].key: .shown(main),
+                                                      windows[3].key: .shown(main), windows[4].key: .shown(22)]
+                let catalog = AppCatalog(sample: name == "no-windows" ? [running[3]] : running,
+                                         installed: ["empty", "unread"].contains(name) ? [] : installed,
+                                         spots: spots, appStatus: name == "unread" ? .partial : .ready,
+                                         missing: name == "partial" ? [running[1]] : [])
+                return AnyView(LibraryView(state: s, catalog: catalog, model: model, place: { _ in }, putBack: { _ in }, open: { _ in }))
             }
         }
     }

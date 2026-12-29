@@ -17,9 +17,19 @@ struct ApplicationReadTests {
             }
             #expect(missing == ["test.1", "test.2"])
             return app
-        }, unavailable: { missing.append($0.bundleID) })
+        }, unavailable: { missing.append($0.app.bundleID) })
         #expect(rows.map(\.pid) == [2, 3])
         #expect(missing == ["test.1", "test.2"])
+    }
+
+    @MainActor @Test func failedSiblingIsIdentifiedByProcess() async {
+        let app = AppInfo(bundleID: "example", name: "A", path: nil)
+        let apps = [1, 2].map { RunningApp(pid: Int32($0), app: app, windows: []) }
+        var failed = [Int32]()
+        let rows = await WindowService.collect(apps, read: { $0.pid == 2 ? nil : $0 },
+                                               unavailable: { failed.append($0.pid) })
+        #expect(rows.map(\.pid) == [1])
+        #expect(failed == [2])
     }
 
     @Test func unreadableMetadata() throws {

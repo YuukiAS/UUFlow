@@ -23,7 +23,7 @@ final class AppCatalog {
     var loaded: Bool { progress.windows == .ready }
     @ObservationIgnored private var missingRoots: [String] = []
     @ObservationIgnored private var index = InstallationIndex(priority: AppService.directories)
-    @ObservationIgnored private var unread = Set<Int32>()
+    private var unread = Set<Int32>()
     /// 每个窗口在哪块屏、露没露着（电脑屏的资源库标在每个窗口后面）。只在有人要时跟着刷新读
     private(set) var spots: [WindowKey: WindowSpot]
 
@@ -67,9 +67,22 @@ final class AppCatalog {
         progress.windows = loaded ? .ready : .reading
         progress.apps = appStatus
         if !missing.isEmpty {
+            unread = Set(missing.map(\.pid))
             progress.windows = .partial
             progress.checked(missing: missing)
         }
+    }
+
+    /// 窗口有精确的进程身份。另一个同名进程的失败不应让这扇窗口也无法还原。
+    func readable(_ task: RunningApp) -> Bool {
+        task.complete && !unread.contains(task.pid) && progress.canOpen(task.app)
+    }
+
+    func canSelect(_ app: AppInfo) -> Bool {
+        guard progress.canUseWindows(of: app) else { return false }
+        if progress.windows != .reading { return true }
+        guard let task = running(app) else { return false }
+        return readable(task) && !task.windows.isEmpty
     }
 
     /// 露着资源库：busy 是这块屏正在放窗口、打开 App（列表被盖住）；spots 是还要每个窗口在哪块屏（电脑屏的资源库窗口）
@@ -82,6 +95,23 @@ final class AppCatalog {
         } else {
             startRefreshing()
         }
+    }
+
+    private static let libraryOwner = "library"
+
+    func wantLibrary(busy: Bool, spots: Bool) {
+        want(Self.libraryOwner, busy: busy, spots: spots)
+    }
+
+    func releaseLibrary() {
+        guard demand[Self.libraryOwner] != nil else { return }
+        release(Self.libraryOwner)
+        guard demand.isEmpty else { return }
+        // 最小化后可能打开了新窗口。保留安装目录供搜索，窗口和位置须从本轮实读。
+        running = []
+        spots = [:]
+        unread = []
+        progress.windows = .reading
     }
 
     /// 收起了：都收起就停
@@ -135,10 +165,10 @@ final class AppCatalog {
                 if !paused {
                     let before = forgotten
                     var located: [WindowKey: WindowSpot]?
-                    if locating, spotsFirst {
+                    if locating, spotsFirst || !loaded {
                         located = await windows.spots()
                         guard !Task.isCancelled, forgotten == before else { continue }
-                        // 先发布一次，切回「运行中」时不等整轮 AX 扫描
+                        // 部分进程一直无响应时也要刷新位置，已放到电脑屏上的窗口仍能还原。
                         if let located, locating, located != spots { spots = located }
                         spotsFirst = false
                     }
@@ -186,9 +216,10 @@ final class AppCatalog {
                         try? await Task.sleep(for: .seconds(Self.refreshInterval))
                         continue
                     }
-                    let fresh = await windows.withWindows(tasks) { [weak self] app in
+                    let fresh = await windows.withWindowRows(tasks) { [weak self] task in
                         guard let self, !Task.isCancelled, forgotten == before else { return }
-                        progress.failedReading(app)
+                        unread.insert(task.pid)
+                        progress.failedReading(task.app)
                     }
                     guard !Task.isCancelled else { return }
                     // 紧跟着列表读，两边对得上；重启轮前面预读过一遍，这里补上列表扫描期间的变化
@@ -200,7 +231,8 @@ final class AppCatalog {
                     guard forgotten == before else { continue }
                     let missing = AppList.missing(tasks, confirmed: fresh)
                     progress.checked(missing: missing)
-                    unread = Set(missing.map(\.pid))
+                    let missingIDs = Set(missing.map(\.pid))
+                    if unread != missingIDs { unread = missingIDs }
                     if !unread.isEmpty { progress.windows = .partial }
                     let next = AppList.refreshed(fresh, shown: running, reorder: reorder, excluding: excluded, unavailable: missing)
                     if next != running { running = next }

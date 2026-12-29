@@ -24,6 +24,20 @@ public final class Desk {
         public var placed: Placed?
         /// 只保存窗口身份和系统提供的标题，正文、光标和历史留在原应用。
         public var recent: [WindowInfo] = []
+        /// 切换时只更新使用顺序，保留按钮位置。新窗口替换最久未用的一格。
+        fileprivate var usage: [WindowKey] = []
+        fileprivate mutating func used(_ window: WindowInfo, limit: Int, keepOrder: Bool = false) {
+            if !recent.contains(where: { $0.key == window.key }) { recent.append(window) }
+            let visible = Set(usage.prefix(limit))
+            if !keepOrder, !visible.contains(window.key), visible.count == limit,
+               let oldest = usage.prefix(limit).last,
+               let index = recent.firstIndex(where: { $0.key == oldest }),
+               let next = recent.firstIndex(where: { $0.key == window.key }) {
+                recent.swapAt(index, next)
+            }
+            usage.removeAll { $0 == window.key }
+            usage.insert(window.key, at: 0)
+        }
         public var folded = false
         public var desktop = false
         public var waitingForReplacement = false
@@ -45,12 +59,19 @@ public final class Desk {
         public var display: DisplayID? { screen.display }
 
         public var pickerWindows: [WindowInfo] {
-            guard let current = placed?.window else { return recent }
-            return [current] + recent.filter { $0.key != current.key }
+            let byKey = Dictionary(recent.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            let used = Set(usage)
+            let ordered = usage.compactMap { byKey[$0] } + recent.filter { !used.contains($0.key) }
+            guard let current = placed?.window else { return ordered }
+            return [current] + ordered.filter { $0.key != current.key }
         }
 
         public func railWindows(limit: Int) -> [WindowInfo] {
             guard limit > 0 else { return [] }
+            if !usage.isEmpty {
+                let keys = Set(pickerWindows.prefix(limit).map(\.key))
+                return recent.filter { keys.contains($0.key) }
+            }
             let list = recent.suffix(limit)
             guard let current = placed?.window, !list.contains(where: { $0.key == current.key }) else { return Array(list) }
             return Array(list.suffix(limit - 1)) + [current]
@@ -522,12 +543,14 @@ public final class Desk {
             saved[window.key] = snapshot.settings[window.key]
             state.recent.append(window)
         }
+        let retained = Set(state.recent.map(\.key))
+        state.usage = snapshot.state.usage.filter { retained.contains($0) }
         guard stillSelected else { return }
         if let current = snapshot.state.placed, state.recent.contains(where: { $0.key == current.window.key }) {
             await place(current.window)
         }
         guard stillSelected else {
-            if placement == nil { state.recent = [] }
+            if placement == nil { state.recent = []; state.usage = [] }
             return
         }
         if snapshot.state.placed != nil && placement == nil {
@@ -541,28 +564,40 @@ public final class Desk {
         await matchWidth()
         guard !state.listVisible, let current = placement else { return }
         await refill(because: "切换失败")
-        await windows.focus(current.window.key)
+        if !(await focusHere(current.window.key)), stillSelected { showListNow() }
+    }
+
+    /// 置前成功不代表窗口在目标屏。允许唤回本屏上隐藏的窗口，完成后再核对实际位置。
+    private func focusHere(_ key: WindowKey) async -> Bool {
+        guard stillSelected, wanted, !invalidated, let display = screens.display(id),
+              let bounds = screens.bounds(id) else { return false }
+        if await windows.windows(in: bounds)[key] == nil {
+            guard let look = await windows.look(key),
+                  bounds.contains(CGPoint(x: look.frame.midX, y: look.frame.midY)) else { return false }
+            if look.minimized, stillSelected { await windows.setMinimized(key, false) }
+        }
+        guard stillSelected, wanted, !invalidated, screens.display(id) == display,
+              screens.bounds(id) == bounds, await windows.focus(key),
+              await windows.windows(in: bounds)[key] != nil else { return false }
+        return stillSelected && wanted && !invalidated && screens.display(id) == display && screens.bounds(id) == bounds
     }
 
     private func activate(_ next: Placement) async -> Bool {
         guard stillSelected, wanted, !invalidated else { return false }
-        guard await windows.focus(next.window.key) else {
+        guard await focusHere(next.window.key) else {
             state.notice = await env.unreachable(next.window)
             return false
         }
         guard stillSelected, wanted, !invalidated else { return false }
-        followManaged(next)
-        if !state.recent.suffix(screenFit.recentLimit).contains(where: { $0.key == next.window.key }) {
-            state.recent.removeAll { $0.key == next.window.key }
-            state.recent.append(next.window)
-        }
+        followManaged(next, direct: true)
         state.listVisible = false
         WorkspaceClock.mark("首个窗口已置前")
         return true
     }
 
     /// 系统自己切换了窗口。只交换记录，不重新搬窗、放大、激活或重排最近列表。
-    private func followManaged(_ next: Placement) {
+    private func followManaged(_ next: Placement, direct: Bool = false) {
+        state.used(next.window, limit: screenFit.recentLimit, keepOrder: !direct)
         if let current = placement { parked[current.window.key] = current }
         parked[next.window.key] = nil
         placement = next
@@ -633,6 +668,7 @@ public final class Desk {
         let outgoing = key == placedWindow ? placement?.window : parked[key]?.window
         defer { if let outgoing { refreshSharedZoom(outgoing) } }
         state.recent.removeAll { $0.key == key }
+        state.usage.removeAll { $0 == key }
         saved[key] = nil
         if key == placedWindow {
             placement = nil
@@ -783,12 +819,15 @@ public final class Desk {
         await screens.setWidth(id, p.width)
         guard stillSelected else { return }
         await refill(because: "回到窗口")
-        guard stillSelected else { return }
-        guard await windows.focus(p.window.key) else {
+        guard stillSelected, wanted, !invalidated else { return }
+        guard await focusHere(p.window.key) else {
+            guard stillSelected else { return }
+            showListNow()
             state.notice = await env.unreachable(p.window)
             return
         }
         guard stillSelected else { return }
+        state.used(p.window, limit: screenFit.recentLimit)
         state.listVisible = false
         await resumeZoom()
         WorkspaceClock.mark("首个窗口已置前")
@@ -1005,6 +1044,7 @@ public final class Desk {
         parked = [:]
         saved = [:]
         state.recent = []
+        state.usage = []
         replaced = nil
         state.waitingForReplacement = false
         state.folded = false

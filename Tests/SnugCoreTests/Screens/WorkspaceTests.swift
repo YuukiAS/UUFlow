@@ -855,6 +855,99 @@ struct WorkspaceTests {
         #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
     }
 
+    @Test func recentlyReusedWindowKeepsItsSlot() async throws {
+        let rig = try Rig()
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        await rig.ready()
+        for window in [ghostty, finder, service, notes, ghostty, safari] { await rig.pull(window) }
+        let desk = try #require(rig.set.state.desks[.phone])
+        #expect(desk.railWindows(limit: 4) == [ghostty, safari, service, notes])
+        #expect(desk.pickerWindows.prefix(2) == [safari, ghostty])
+        #expect(desk.recent.count == 5)
+        await rig.set.shutdown()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+    }
+
+    @Test func returnRequiresWindowOnTarget() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        rig.desk.showList()
+        await rig.desk.idle()
+        rig.windows.setFrame(finder.key, finderHome)
+        rig.windows.blockMoves()
+        rig.journal.clear()
+        rig.desk.returnToPlaced()
+        await rig.desk.idle()
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.desk.state.notice != nil)
+        #expect(!rig.journal.all.contains("focus \(finder.key.id)"))
+        rig.windows.blockMoves(false)
+        rig.desk.returnToPlaced()
+        await rig.desk.idle()
+        #expect(!rig.desk.state.listVisible)
+        await rig.set.shutdown()
+    }
+
+    @Test func dockSelectionRetainsSlot() async throws {
+        let rig = try Rig()
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        await rig.ready()
+        for w in [ghostty, finder, service, notes] { await rig.pull(w) }
+        rig.windows.front.withLock { $0 = ghostty.key }
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window.key == ghostty.key)
+        await rig.pull(safari)
+        #expect(rig.set.state.desks[.phone]?.railWindows(limit: 4) == [ghostty, safari, service, notes])
+        await rig.set.shutdown()
+    }
+
+    @Test func failedReturnCannotFocusOffscreen() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.setFrame(ghostty.key, ghosttyHome)
+        rig.windows.blockMoves()
+        rig.journal.clear()
+        await rig.pull(finder)
+        #expect(!rig.journal.all.contains("focus 7"))
+        #expect(rig.desk.state.listVisible)
+        rig.windows.blockMoves(false)
+        await rig.set.shutdown()
+    }
+
+    @Test(arguments: [true, false]) func lostScreenWhileFocusing(_ returning: Bool) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        if returning {
+            await rig.pull(finder)
+            rig.desk.showList()
+            await rig.desk.idle()
+        }
+        rig.windows.beforeFocusReturn.withLock { hook in
+            hook = { [windows = rig.windows] in windows.setFrame(finder.key, finderHome) }
+        }
+        await rig.pull(finder)
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.desk.state.notice != nil)
+        await rig.set.shutdown()
+    }
+
+    @Test func minimizedCurrentCanReturn() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        await rig.windows.setMinimized(finder.key, true)
+        rig.desk.showList()
+        await rig.desk.idle()
+        rig.desk.returnToPlaced()
+        await rig.desk.idle()
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.windows.window(finder.key)?.minimized == false)
+        await rig.set.shutdown()
+    }
+
     @Test func sixSwitches() async throws {
         let rig = try Rig()
         rig.windows.add(service.key, frame: finderHome, info: service)

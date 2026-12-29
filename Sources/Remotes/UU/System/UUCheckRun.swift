@@ -85,7 +85,7 @@ package enum UUCheckRun {
     }
 
     /// 进程启动的时刻（内核记的）；读不到为 nil
-    private static func processStart(_ pid: pid_t) -> Date? {
+    static func processStart(_ pid: pid_t) -> Date? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }

@@ -35,4 +35,11 @@ struct PlatformTests {
         let duplicate = ControllerTable(windows: [.init(.other, [.init(.text("本机被控中")), .init(.table, [row, row])])])
         #expect(duplicate.names.count != 1)
     }
+
+    @Test func missingNameDoesNotMakeOtherRowUnique() {
+        let a = UUElement(.row, [.init(.text("A")), .init(.text("远程控制"))])
+        let b = UUElement(.row, [.init(.text("远程控制")), .init(.text("连接时长 02:00"))])
+        let result = ControllerTable(windows: [.init(.other, [.init(.text("本机被控中")), .init(.table, [a, b])])])
+        #expect(result.names.isEmpty)
+    }
 }

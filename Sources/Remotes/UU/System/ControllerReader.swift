@@ -70,11 +70,12 @@ final class ControllerReader {
             let snapshot = Snapshot(table: table, platform: tooSlow ? nil : windows.flatMap(ControllerTable.platform(in:)),
                                     localCard: !tooSlow && (windows.map(ControllerTable.shouldRevealLocalPage(windows:)) ?? false),
                                     started: started, completed: started + took)
+            let hasHeading = heading != nil
             let reveal = box.withLock { b -> Bool in
                 guard b.generation == generation else { return false }
                 b.inFlightSince = nil
                 b.latest = snapshot
-                guard snapshot.localCard, heading != nil,
+                guard snapshot.localCard, hasHeading,
                       b.lastReveal.map({ started - $0 >= ControllerInterfaceRecovery.retryAfter }) ?? true else { return false }
                 b.lastReveal = started
                 return true
@@ -89,7 +90,7 @@ final class ControllerReader {
     }
 
     /// 没授权或 UU 没在运行：清空，在途的读取结果作废
-    private func reset() {
+    func reset() {
         box.withLock { b in
             b.generation += 1
             b.inFlightSince = nil

@@ -238,6 +238,41 @@ struct KeyboardTests {
         #expect(k.unknown)
     }
 
+    @Test func processRestartLockAndWakeNeedFreshOwnership() {
+        var k = SessionKeyboard()
+        var session = RemoteSession()
+        var generation = UUID()
+        func tick(_ second: Double, _ name: String?, locked: Bool = false) {
+            var sample = name.map { present($0) } ?? present()
+            sample.inputGeneration = generation
+            sample.inputSuspended = locked
+            let changes = session.update([reading(sample)], now: Date(timeIntervalSince1970: second))
+            k.update(session, changes: changes, bindings: rules)
+        }
+        tick(0, "A")
+        k.select(.windows)
+        tick(1, nil)
+        #expect(k.mode == .windows)
+        generation = UUID()
+        tick(2, nil)
+        #expect(k.mode == .off && k.selection == nil)
+        tick(3, "B")
+        #expect(k.mode == .mac)
+        tick(4, "B", locked: true)
+        #expect(k.mode == .off)
+        tick(5, nil)
+        #expect(k.mode == .off)
+        tick(6, "A")
+        #expect(k.mode == .windows)
+        k.select(.off)
+        tick(7, "A", locked: true)
+        generation = UUID()
+        tick(8, "A")
+        #expect(k.mode == .off)
+        k.select(nil)
+        #expect(k.mode == .windows)
+    }
+
     @Test func requestSurvivesFreshnessOnly() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

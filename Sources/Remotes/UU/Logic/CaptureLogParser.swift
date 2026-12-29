@@ -1,6 +1,6 @@
 // 解析 `log stream --style ndjson` 里 UURemoteServer 的推流与编码事件。
 // 这些行来自 ScreenCaptureKit / VideoToolbox 的调试日志，格式不是公开接口，所以只认几条稳定的关键字，
-// 认不出的行一律忽略。格式变了，认不出开始事件时推流信号缺席，认不出停止事件时推流会一直显示在进行，后果见 ConnectionTracker
+// 认不出的行一律忽略。格式变了，认不出开始事件时推流信号缺席，认不出停止事件时由 CaptureContinuity 核对独立在场证据
 import Foundation
 import SnugCore
 
@@ -30,7 +30,7 @@ package struct CaptureLogRecord: Equatable, Sendable {
     let stream: UInt64?
     // DateFormatter 只保留毫秒。屏幕枚举、停流和重建可能在同一毫秒内完成。
     var submillisecond = 0
-    var instant: Date { date.addingTimeInterval(Double(submillisecond) / 1_000_000) }
+    package var instant: Date { date.addingTimeInterval(Double(submillisecond) / 1_000_000) }
 
     package init(date: Date, event: CaptureLogEvent, processID: pid_t? = nil, stream: UInt64? = nil) {
         self.date = date

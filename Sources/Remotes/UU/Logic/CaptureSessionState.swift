@@ -47,6 +47,12 @@ package struct CaptureSessionState: Sendable {
         }
     }
 
+    package mutating func retire(before boundary: Date) {
+        let surviving = tail.filter { $0.instant >= boundary }
+        self = CaptureSessionState()
+        for record in surviving { apply(record) }
+    }
+
     package func isActive(at now: Date) -> Bool { current.isActive(at: now) }
     package func streamingDisplay(at now: Date) -> DisplayID? {
         isActive(at: now) ? current.captured : nil

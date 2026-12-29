@@ -85,9 +85,10 @@ package enum ControllerTable: Equatable, Sendable, CustomStringConvertible {
     /// windows：UU 每个窗口的界面树
     package init(windows: [UUElement]) {
         // 日志摘要沿用去重规则；原生路由保留重名行，让多行安全旁路。
-        let rows = windows.flatMap(Self.localTables).flatMap(\.rows).map(\.texts)
+        let rows = windows.flatMap(Self.localTables).flatMap(\.rows).map(\.texts).filter { $0.contains(Self.controlMark) }
         let names = rows.flatMap { ControllerTable(rows: [$0]).names }
-        self = names.isEmpty ? .unrecognized : .shown(names)
+        // 残缺的另一行不能让第一行成为唯一可信身份。
+        self = names.isEmpty || names.count != rows.count ? .unrecognized : .shown(names)
     }
 
     /// 远程已经发生、左侧有「本机被控中」卡片，但详情表格收着：系统层可以只点开这张本机卡片，再沿用同一套表格识别。

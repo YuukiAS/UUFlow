@@ -165,20 +165,20 @@ App 不进行运行时更新检查，也没有更新窗口或更新源。开发�
 | UU远程 更新后可能受影响 | 控制端名称从 UU远程 的界面读取，推流状态来自它的日志，界面或日志格式变化后可能无法读取 |
 | 未接显示器的 Mac 上，UUFlow 的屏会取代原来的屏幕 | macOS 只在没有任何显示器时提供一块默认屏幕，任何显示器接入（包括 UUFlow 的屏）即将其撤下，UU远程 中没有别的屏幕可切。目前可在屏上退出；无显示器时由 UUFlow 补上一块替身屏的方案待实机验证 |
 | 在 UUFlow 之外关闭的 VS Code、Cursor 窗口，远程结束后重新打开时字号可能仍偏大 | macOS 不允许拦截其他 App 关闭窗口，关闭时 VS Code 已按工作区存下字号；远程结束后重新打开时它会重设窗口大小，无法确认是否带回了字号，因此只在关闭当时提示按几次 ⌘- 复原。开着手势时轻点窗口自身的关闭按钮、在 App 资源库中关闭不受影响 |
-| 推流停止未被记录时，UUFlow 的屏不会自动移除 | 推流状态来自系统调试日志，格式不是公开接口。此时菜单栏仍显示「远程中」，在设置中关掉开着的屏即可还原；退出 UUFlow 只能暂时移除，4 小时内重新打开时，回看日志仍会判定为推流中 |
+| 推流日志可能缺失 | UUFlow 按服务进程和采集对象配对启停。缺少最后一条停流时，已配对的显示防休眠断言持续消失 3 秒后作废旧会话证据。没有独立在场证据时，单独的开流记录最多保留 10 秒。断言本身不能确定设备。 |
 
 ## 本次键盘与执行回报
 
-「本次键盘」可以临时指定 Windows、Mac 或不接管。选「自动」回到设备规则。在对应重连期内沿用本次选择。结束后清除。要让下次连接也使用同一设置，请在「控制端规则」里保存。旧配置未指定模式时可按实读平台判断，明确选择「不接管」始终优先于平台。
+「本次键盘」可以临时指定 Windows、Mac 或不接管。选「自动」回到设备规则。锁屏、睡眠、实际断连、服务重启或换机都会取消临时增强。主动选择的「不接管」保留到本次会话结束。屏幕的重连宽限不延长键盘授权。要让下次连接也使用同一设置，请在「控制端规则」里保存。旧配置未指定模式时可按实读平台判断，明确选择「不接管」始终优先于平台。
 
-UUFlow 在用户目录 `~/Library/Application Support/Snug/uu-keyboard-state.json` 原子写入版本 1。状态变化立即写，活跃期间每 5 秒刷新，正常退出写关闭。`updated_at` 是最近一次写入时间，`changed_at` 标识这次请求，两者均为 Unix 秒。仅实读与沿用交替时保留请求时间。同模式换机和新会话要更新请求。
+UUFlow 在用户目录 `~/Library/Application Support/Snug/uu-keyboard-state-v2.json` 原子写入版本 2，旧助手不读此路径。状态变化立即写，活跃期间每 5 秒刷新，正常退出写关闭。`updated_at` 是最近一次写入时间，`changed_at` 标识这次请求，两者均为 Unix 秒。同一请求的心跳保留 `request_id`，用本次启动内的单调纳秒 `request_order` 比较先后。同模式换机和新会话要更新请求。请在没有远控任务时先停用接管并确认关闭，再配套升级应用和四档助手。回退前也先确认关闭。
 
 样例中的 A 暂时读不到名称，屏幕旁路，键盘沿用 Windows。`held` 只表示沿用。`controller_name` 允许为空。会话结束时 `episode_active` 和 `held` 为假，名称为空，模式为 `off`。
 
 ```json
-{"changed_at":1800000000,"controller_name":"A","effective_mode":"windows","episode_active":true,"held":true,"schema_version":1,"updated_at":1800000001}
+{"changed_at":1800000000,"controller_name":"A","effective_mode":"windows","episode_active":true,"held":true,"request_id":"00000000-0000-4000-8000-000000000001","request_order":123456789,"schema_version":2,"updated_at":1800000001}
 ```
 
-助手回报位于 `~/Library/Application Support/UU Keyboard Auto/status.json`。只有来源为 `uuflow`，模式和请求时间匹配，`applied` 为真，检查时间不早于请求且距今不超过 5 秒，界面才确认结果。手动助手、缺少安装、异常和用户主动关闭分别显示。
+助手回报位于 `~/Library/Application Support/UU Keyboard Auto/status.json`。只有来源为 `uuflow`，模式、请求身份和请求时间匹配，`applied` 为真，检查时间不早于请求且距今不超过 5 秒，界面才确认结果。手动助手、缺少安装、异常和用户主动关闭分别显示。
 
 用 `KEYBOARD_SAMPLE_DIR` 指向空目录后运行 `swift test --filter handoffSamples`，可导出 windows、held、mac、return、mobile 和 ended 六份样例。消费端测试按样例时钟读取。心跳满 20 秒失效。

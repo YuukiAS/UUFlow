@@ -25,7 +25,15 @@ final class CaptureLogWatcher {
     private var state = CaptureSessionState()
     /// 回看还没做完：这期间收到的实时记录先攒在这里
     private var buffered: [CaptureLogRecord]?
-    private var serverPID: pid_t?
+    private(set) var serverPID: pid_t?
+    private var serverStart: Date?
+    private(set) var serverGeneration = UUID()
+    private var cutoff = Date.distantPast
+
+    func retire(before date: Date) {
+        cutoff = max(cutoff, date)
+        state.retire(before: cutoff)
+    }
 
     private var isRunning: Bool { process?.isRunning ?? false }
 
@@ -44,20 +52,24 @@ final class CaptureLogWatcher {
 
     /// 此刻是否在推流、推的是哪块屏。active 为 nil = 未知：监听没在跑，或刚启动、还在回看
     func sample(at date: Date) -> (active: Bool?, display: DisplayID?) {
-        guard isRunning, buffered == nil else { return (nil, nil) }
         noteServerProcess()
+        guard isRunning, buffered == nil, serverPID != nil else { return (nil, nil) }
         return (state.isActive(at: date), state.streamingDisplay(at: date))
     }
 
     /// UURemoteServer 换了进程（或没了），旧的推流状态作废
     private func noteServerProcess() {
         let pid = UURemoteApp.serverPID()
-        guard pid != serverPID else { return }
+        let start = pid.flatMap { UUCheckRun.processStart($0) }
+        guard pid != serverPID || (start != nil && start != serverStart) else { return }
         if serverPID != nil {
             Log.warn("UURemoteServer 进程变了（\(serverPID.map(String.init) ?? "-") → \(pid.map(String.init) ?? "没在运行")），推流状态重来")
             state = CaptureSessionState()
         }
         serverPID = pid
+        serverStart = start
+        serverGeneration = UUID()
+        cutoff = start ?? Date()
     }
 
     private func launch() {
@@ -102,7 +114,7 @@ final class CaptureLogWatcher {
         launchedAt = Date()
         state = CaptureSessionState()
         buffered = []
-        serverPID = UURemoteApp.serverPID()
+        noteServerProcess()
         Log.info("推流日志监听已启动（log pid \(p.processIdentifier)\(failures > 0 ? "，第 \(failures) 次重启" : "")），回看 \(Self.replayWindow)")
         replay(generation: gen)
     }
@@ -114,7 +126,7 @@ final class CaptureLogWatcher {
         } else {
             noteServerProcess()
             guard let serverPID else { return }
-            for r in records where r.processID == serverPID { state.apply(r) }
+            for r in records where r.processID == serverPID && r.instant >= cutoff { state.apply(r) }
         }
     }
 
@@ -156,7 +168,8 @@ final class CaptureLogWatcher {
         guard gen == generation, let live = buffered else { return }
         buffered = nil
         noteServerProcess()
-        state = CaptureSessionState.resumed(history: history ?? [], live: live.filter { $0.processID == serverPID }, server: serverPID)
+        state = CaptureSessionState.resumed(history: history ?? [], live: live.filter { $0.processID == serverPID },
+                                            server: serverPID, since: cutoff)
         let now = Date()
         let summary = state.isActive(at: now)
             ? "UU 正在推流（屏 \(state.streamingDisplay(at: now).map(String.init) ?? "未知")）" : "UU 没在推流"

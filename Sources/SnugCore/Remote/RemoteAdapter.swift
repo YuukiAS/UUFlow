@@ -65,6 +65,9 @@ public struct RemoteObservation: Equatable, Sendable {
     public var controllers: [String]
     /// 来自当前控制端同一份设备列表快照。复用上一拍时不重新确认键盘。
     public var keyboardPlatform: KeyboardMode?
+    /// 服务、控制链或登录会话换代后，旧的按键授权不得随显示重连窗一起保留。
+    public var inputGeneration: UUID?
+    public var inputSuspended = false
     public var controllersFresh = true
     public var controllerReadStart: TimeInterval?
     /// 此刻在推的屏。nil = 不知道，不代表没在推（AppState.watching 把 nil 当作「在看」）
@@ -94,6 +97,7 @@ public struct RemoteReading: Equatable, Sendable {
 /// 一家远控的适配器：盯着这家远控在本机留下的痕迹（进程、日志、界面），每拍交一份观测
 @MainActor
 public protocol RemoteAdapter: AnyObject {
+    var suspendInput: (@MainActor () -> Void)? { get set }
     /// 身份是这家远控的，不是某个实例的：登记处、诊断命令、运行中的适配器都从这里取，只有一份
     static var identity: RemoteIdentity { get }
     init()
@@ -106,5 +110,9 @@ public protocol RemoteAdapter: AnyObject {
 }
 
 extension RemoteAdapter {
+    public var suspendInput: (@MainActor () -> Void)? {
+        get { nil }
+        set {}
+    }
     public var identity: RemoteIdentity { Self.identity }
 }

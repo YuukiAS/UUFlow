@@ -32,6 +32,8 @@ final class AppController: Sendable {
     private var session = RemoteSession()
     private var receiver: ControllerReceiver?
     private var keyboard = SessionKeyboard()
+    private var inputBlocked = false
+    private var lastKeyboardSample: Date?
     private var requestedLink: Bool?
     private var keyboardOutput: KeyboardOutput
     private let touch: TouchTap
@@ -146,7 +148,17 @@ final class AppController: Sendable {
         }
         watcher.start()
         self.watcher = watcher
-        remotes.forEach { $0.start() }
+        for remote in remotes {
+            remote.suspendInput = { [weak self] in
+                guard let self, !preview, !state.quitting else { return }
+                receiver?.stop()
+                inputBlocked = true
+                keyboard.suspend()
+                state.update(\.keyboard, keyboard)
+                state.update(\.keyboardService, keyboardOutput.update(keyboard, now: Date()))
+            }
+            remote.start()
+        }
         if state.accessibilityTrusted { desks.recover() }
         let timer = Timer(timeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -183,7 +195,11 @@ final class AppController: Sendable {
         screenshots.expire()
         let wallClock = Date()
         let observations = remotes.map { RemoteReading(remote: $0.identity, observation: $0.sample(wallClock: wallClock)) }
-        handle(session.update(observations, now: self.now, touchInterruptionAge: desks.touchInterruptionAge))
+        let transitions = session.update(observations, now: self.now, touchInterruptionAge: desks.touchInterruptionAge)
+        let reading = session.tracked?.observation
+        inputBlocked = reading?.inputSuspended == true
+        if reading != nil { lastKeyboardSample = wallClock }
+        handle(transitions)
         keepPointerOffSnugScreens()
         if now.timeIntervalSince(lastVerifyAt) >= Self.verifyInterval {
             lastVerifyAt = now
@@ -242,9 +258,18 @@ final class AppController: Sendable {
 
     func refreshKeyboard(_ changes: [SessionTransition] = []) {
         guard !preview, !state.quitting else { return }
-        keyboard.update(session, changes: changes, bindings: store.config.controllerBindings)
+        let clock = Date()
+        if keyboardOutput.expired(at: clock) || lastKeyboardSample.map({ !(0..<20).contains(clock.timeIntervalSince($0)) }) == true {
+            inputBlocked = true
+        }
+        if changes.contains(.ended) { keyboard = SessionKeyboard() }
+        if inputBlocked {
+            keyboard.suspend()
+        } else {
+            keyboard.update(session, changes: changes, bindings: store.config.controllerBindings)
+        }
         state.update(\.keyboard, keyboard)
-        state.update(\.keyboardService, keyboardOutput.update(keyboard, now: Date()))
+        state.update(\.keyboardService, keyboardOutput.update(keyboard, now: clock))
         state.update(\.keyboardLink, keyboardOutput.link)
         state.update(\.helperClosed, keyboardOutput.closed && (!keyboard.active || keyboardOutput.link == .manual))
         reconcileLink()

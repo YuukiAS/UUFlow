@@ -15,6 +15,7 @@ public struct SessionKeyboard: Equatable, Sendable {
     private var lastPlatform: KeyboardMode?
     private var platformHeld = false
     private(set) var episodeID: UUID?
+    private var inputGeneration: UUID?
 
     public init() {}
 
@@ -26,9 +27,23 @@ public struct SessionKeyboard: Equatable, Sendable {
         if active { selection = mode }
     }
 
+    public mutating func suspend() {
+        let disabled = selection == .off
+        self = SessionKeyboard()
+        if disabled { selection = .off }
+    }
+
     public mutating func update(_ session: RemoteSession, changes: [SessionTransition], bindings: [ControllerBinding]) {
         if changes.contains(.ended) { self = SessionKeyboard() }
         let reading = session.tracked?.observation
+        if reading?.inputSuspended == true || (reading?.inputGeneration != nil && !session.isConnected) {
+            suspend()
+            return
+        }
+        if let generation = reading?.inputGeneration, inputGeneration != generation {
+            suspend()
+            inputGeneration = generation
+        }
         observe(active: session.inEpisode, names: session.isConnected ? session.observedControllers : [],
                 platform: reading?.keyboardPlatform, bindings: bindings)
     }

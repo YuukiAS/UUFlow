@@ -12,6 +12,7 @@ int32_t uf_focused(void);
 int32_t uf_injected(void);
 int32_t uf_down(int32_t vk);
 int32_t uf_send(const int32_t *frame, int32_t count);
+int32_t uf_send_until(const int32_t *frame, int32_t count, uint64_t deadline);
 const char *uf_cli(void);
 void uf_display(int32_t ready, int32_t remote, int32_t sample, const char *name, int32_t reason);
 #ifdef __cplusplus

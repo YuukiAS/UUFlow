@@ -1,4 +1,5 @@
 #include "controller.hpp"
+#include <algorithm>
 #include <utility>
 #include <cstdio>
 
@@ -45,18 +46,26 @@ void Controller::refresh() {
 
 int Controller::event(int key, int flags) {
     if (isolated) return 0;
+    const auto now = probe.now();
     if (!stopped && router.ready()) guardFocus();
     const bool before = router.remote();
-    bool blocked = (flags & 4) != 0;
+    const auto age = uint64_t(unsigned(flags) >> 3);
+    const auto edge = now - std::min(age, now);
+    bool blocked = (flags & 4) != 0 || age >= 500 || age > now || probe.now() - edge >= 500;
+    if (key == 162 || key == 163) blocked |= uf_down(key == 162 ? 163 : 162) != 0;
     for (int vk : {1, 2, 4, 5, 6}) blocked |= uf_down(vk) != 0;
-    auto result = router.key(key, flags & 1, probe.now(), flags & 2, blocked);
+    auto result = router.key(key, flags & 1, edge, flags & 2, blocked);
     if (before != router.remote()) sent = false;
     if (!result.action) return result.consume;
 
     guardFocus();
     if (!router.claim(result)) { drop(3); return 1; }
     const auto frame = encode(pair, count++, *result.action);
-    if (!frame || !uf_send(frame->data(), int32_t(frame->size()))) { drop(3); return 1; }
+    if (!frame || !measured || !uf_send_until(frame->data(), int32_t(frame->size()),
+                                               std::min({deadline, *measured + 1500, now + 400}))) {
+        drop(3);
+        return 1;
+    }
     // 窗口消息入队只表示尝试过一次，不代表目标已执行。
     posted = count;
     sent = true;

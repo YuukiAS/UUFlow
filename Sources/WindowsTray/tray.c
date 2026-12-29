@@ -48,7 +48,12 @@ static BOOL configure(const char *window, const char *executable) {
     if (!decode(window, title, 512) || !decode(executable, fullPath, 1024)) return FALSE;
     if (!title[0] || !fullPath[0]) return FALSE;
     LSTATUS rc = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Netease\\GameViewerSetup",
-                              L"instDir", RRF_RT_REG_SZ, NULL, root, &size);
+                              L"instDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, root, &size);
+    if (rc == ERROR_FILE_NOT_FOUND) {
+        size = sizeof(root);
+        rc = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Netease\\GameViewerSetup", L"instDir",
+                          RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL, root, &size);
+    }
     if (rc != ERROR_SUCCESS || !root[0]) return FALSE;
     size_t n = wcslen(root);
     if (root[n-1] == L'\\') root[n-1] = 0;
@@ -99,14 +104,19 @@ int32_t uf_focused(void) {
 
 // 只向已匹配的窗口发送保留功能键。PostMessage 成功也不能当作远端执行。
 int32_t uf_send(const int32_t *keys, int32_t count) {
+    return uf_send_until(keys, count, GetTickCount64() + 400);
+}
+
+int32_t uf_send_until(const int32_t *keys, int32_t count, uint64_t deadline) {
     if (!keys || count != 8 || keys[0] != 13) return 0;
     for (int i=1; i<count; i++) {
         if (keys[i] < 14 || keys[i] > 20 || keys[i] == keys[i-1]) return 0;
     }
     for (int i=0; i<count; i++) {
-        if (!uf_focused()) return 0;
+        if (GetTickCount64() >= deadline || !uf_focused()) return 0;
         UINT vk = VK_F1 + keys[i] - 1;
         LPARAM data = 1 | ((LPARAM)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16);
+        if (GetTickCount64() >= deadline) return 0;
         if (!PostMessageW(focusWindow, WM_KEYDOWN, vk, data)) return 0;
         if (!PostMessageW(focusWindow, WM_KEYUP, vk, data | (LPARAM)0xc0000000u)) return 0;
     }
@@ -139,6 +149,9 @@ static LRESULT CALLBACK onKey(int n, WPARAM w, LPARAM l) {
             dispatch(UF_MOUSE, 0, 0);
         } else if (vk > 0 && vk < 256) {
             int mask = (down ? 1 : 0) | (down && held[vk] ? 2 : 0) | (injectedModifiers ? 4 : 0);
+            // 低 32 位与消息时间同一计时基准。跨回绕只保留至多 500 ms 延迟。
+            DWORD age = GetTickCount() - e->time;
+            mask |= (int)((age < 500 ? age : 500) << 3);
             held[vk] = down;
             if (dispatch(UF_KEY, vk, mask)) return 1;
         }

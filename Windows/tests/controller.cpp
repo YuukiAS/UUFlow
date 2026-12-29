@@ -13,7 +13,8 @@ int32_t uf_focused() { return focused; }
 static bool injected = false;
 int32_t uf_injected() { return injected; }
 int32_t uf_down(int32_t vk) { return injected && vk == 160; }
-int32_t uf_send(const int32_t* data, int32_t size) {
+int32_t uf_send_until(const int32_t* data, int32_t size, uint64_t deadline) {
+    check(deadline > tick && deadline <= tick + 400, "request deadline");
     check(focused && size == 8, "bad post");
     std::copy_n(data, size, frame.begin());
     ++sends;
@@ -46,6 +47,20 @@ int main() try {
     demo.process(UF_SAMPLE);
     check(!sample && !remote && !sends, "sample leaked");
 
+    Controller latency(probe, "1234", "demo");
+    tick = 1000;
+    probe.next = Proof{tick, true};
+    latency.process(UF_REFRESH);
+    // 回调只相隔 30 ms，实际按住已超过半秒。高位记录钩子投递延迟。
+    latency.process(UF_KEY, 163, 1 | (480 << 3));
+    tick += 30;
+    latency.process(UF_KEY, 163, 0);
+    latency.process(UF_REFRESH);
+    check(!remote, "long press shortened by callback delay");
+    latency.process(UF_KEY, 162, 1 | (500 << 3));
+    latency.process(UF_KEY, 162, 0);
+    latency.process(UF_REFRESH);
+    check(!remote, "expired event");
     Controller c(probe, "1234", "demo");
     auto arm = [&] {
         probe.next = Proof{tick, true};

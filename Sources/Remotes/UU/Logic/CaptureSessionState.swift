@@ -73,7 +73,8 @@ package struct CaptureSessionState: Sendable {
 private struct Streams: Sendable {
     private var active = false
     private var streams: Set<UInt64> = []
-    private var anonymous = false
+    private var anonymous = 0
+    private var hadMultiple = false
     private var primary: UInt64?
     private var allStopped = false
     private var pendingEndAt: Date?
@@ -88,11 +89,15 @@ private struct Streams: Sendable {
         case .displayDescribed(let id):
             lastDescribed = id
         case .captureStarted:
+            // 单路匿名停流后直接重建，旧路被替换。仅编码重建则仍沿用原路。
+            if pendingEndAt != nil && !hadMultiple && streams.isEmpty { anonymous = 0 }
+            if allStopped { hadMultiple = false }
             if let key = record.stream {
                 guard streams.insert(key).inserted else { return }
             } else {
-                anonymous = true
+                anonymous += 1
             }
+            if streams.count + anonymous > 1 { hadMultiple = true }
             if !active || stoppedSinceStart {
                 captured = lastDescribed
                 primary = record.stream
@@ -107,7 +112,7 @@ private struct Streams: Sendable {
         case .captureStopped, .encoderEnded:
             if let key = record.stream {
                 guard streams.remove(key) != nil else { return }
-                if !streams.isEmpty || anonymous {
+                if !streams.isEmpty || anonymous > 0 {
                     if primary == key {
                         primary = nil
                         captured = nil
@@ -116,16 +121,25 @@ private struct Streams: Sendable {
                     return
                 }
                 allStopped = true
-            } else if anonymous, record.event == .captureStopped, !record.frameStatus, !streams.isEmpty {
-                // 只有匿名采集自己的明确停止才配这条开流。剩余具名流继续保活。
-                anonymous = false
-                if primary == nil { captured = nil; stoppedSinceStart = true }
-                return
+            } else if anonymous > 0 {
+                // 对象字段被隐藏时，只消费去重后的明确停止。伴生帧状态和编码摘要不再各扣一路。
+                guard record.event == .captureStopped, !record.frameStatus else {
+                    // 始终只有一条匿名流时，保留缺失停止记录的旧兜底。多路刚减到一路不能这样判。
+                    if !hadMultiple && pendingEndAt == nil {
+                        stoppedSinceStart = true
+                        pendingEndAt = record.date
+                    }
+                    return
+                }
+                anonymous -= 1
+                if anonymous > 0 || !streams.isEmpty {
+                    // 仍有采集，但不知道是哪条匿名流停止。具名主路不受影响。
+                    if primary == nil { captured = nil; stoppedSinceStart = true }
+                    return
+                }
+                allStopped = true
             } else if !streams.isEmpty || allStopped {
-                // 帧状态、编码摘要及重复停流没有独立的结束权。只有最后一路明确停止才开宽限。
                 return
-            } else {
-                anonymous = false
             }
             stoppedSinceStart = true
             if active, pendingEndAt == nil { pendingEndAt = record.date }
@@ -145,7 +159,8 @@ private struct Streams: Sendable {
         if active, !isActive(at: date) {
             active = false
             streams.removeAll()
-            anonymous = false
+            anonymous = 0
+            hadMultiple = false
             lastDescribed = nil
             primary = nil
             allStopped = false

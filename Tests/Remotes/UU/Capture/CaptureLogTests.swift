@@ -84,6 +84,76 @@ struct CaptureLogTests {
         #expect(s.isActive(at: base.addingTimeInterval(12)) != explicit)
     }
 
+    @Test(arguments: [false, true])
+    func hiddenObjectsKeepOneStreamUntilLastStop(_ namedPrimary: Bool) throws {
+        let base = ts("16:00:00.000")
+        let parser = CaptureLogParser()
+        func row(_ t: Int, _ text: String) throws -> CaptureLogRecord {
+            let line = message(text, at: String(format: "16:00:%02d.000000", t), processID: 8)
+            return try #require(parser.parse(line: line))
+        }
+        let begin = startCapture.replacingOccurrences(of: "0x1", with: "<private>")
+        let end = stopCapture.replacingOccurrences(of: "0x1", with: "<private>")
+        var history = [try row(0, scDisplay(79)), try row(1, namedPrimary ? startCapture : begin)]
+        if namedPrimary { history.append(try row(2, begin)) }
+        let other = try row(3, begin)
+        let warning = try row(4, "Stopping stream due to stream frameStatus=7")
+        let stopped = try row(5, end)
+        let summary = try row(6, "VTCompressionSessionInvalidate: encoded 9 dropped 0 duration 900 [ms]")
+        let later = base.addingTimeInterval(10)
+        for order in [[other, warning, stopped, summary], [stopped, summary, other, warning, stopped]] {
+            var s = CaptureSessionState.resumed(history: history + [other], live: order, server: 8)
+            #expect(s.isActive(at: later))
+            #expect(s.streamingDisplay(at: later) == (namedPrimary ? 79 : nil))
+            if namedPrimary {
+                s.apply(try row(11, stopCapture))
+                #expect(s.isActive(at: base.addingTimeInterval(15)))
+            }
+            s.apply(try row(16, end))
+            s.apply(try row(17, "VTCompressionSessionCreate"))
+            #expect(s.isActive(at: base.addingTimeInterval(19)))
+            #expect(!s.isActive(at: base.addingTimeInterval(19.01)))
+        }
+    }
+
+    @Test func partialAnonymousStopNeitherWithdrawsNorRenewsInput() {
+        let base = ts("16:00:00.000")
+        var capture = CaptureSessionState(), link = CaptureContinuity()
+        var session = RemoteSession(), keyboard = SessionKeyboard()
+        for second in 0...13 {
+            let now = base.addingTimeInterval(Double(second))
+            if second < 2 { capture.apply(.init(date: now, event: .captureStarted)) }
+            if second == 2 { capture.apply(.init(date: now, event: .captureStopped)) }
+            let active = link.sample(capture: capture.isActive(at: now), live: second <= 2,
+                                     power: .unknown, now: Double(second))
+            var obs = RemoteObservation(present: active, controllers: second <= 2 ? ["PC"] : [],
+                                        streamedDisplay: nil, evidence: "fixture")
+            obs.inputGeneration = link.generation
+            obs.inputSuspended = link.retired
+            obs.keyboardPlatform = second <= 2 ? .windows : nil
+            let changes = session.update([.init(remote: UURemote.identity, observation: obs)], now: now)
+            keyboard.update(session, changes: changes, bindings: [])
+            #expect(keyboard.mode == (second < 12 ? .windows : .off))
+        }
+    }
+
+    @Test(arguments: [true, false], ["none", "encoder", "capture"])
+    func singleHiddenObjectHasFallbackStop(_ frameStatus: Bool, _ restart: String) {
+        let base = ts("16:00:00.000")
+        var s = CaptureSessionState()
+        s.apply(.init(date: base, event: .captureStarted))
+        var end = CaptureLogRecord(date: base.addingTimeInterval(1), event: frameStatus ? .captureStopped :
+            .encoderEnded(encoded: 3, dropped: 0, durationMs: 1000))
+        end.frameStatus = frameStatus
+        s.apply(end)
+        if restart == "encoder" { s.apply(.init(date: base.addingTimeInterval(2), event: .encoderCreated)) }
+        if restart == "capture" { s.apply(.init(date: base.addingTimeInterval(2), event: .captureStarted)) }
+        #expect(s.isActive(at: base.addingTimeInterval(4)))
+        #expect(s.isActive(at: base.addingTimeInterval(4.01)) == (restart != "none"))
+        s.apply(.init(date: base.addingTimeInterval(5), event: .captureStopped))
+        #expect(!s.isActive(at: base.addingTimeInterval(8.01)))
+    }
+
     @Test func anonymousStartIsNotOwnedByAnotherStream() {
         let base = ts("16:00:00.000")
         var s = CaptureSessionState()

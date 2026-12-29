@@ -11,6 +11,11 @@ public struct PilotSession {
             if fresh || !active { valid = false }
             return
         }
+        // 不能在失效后用一个迟到的好样本接完之前的半帧。
+        if let seen, now < seen || now - seen > 1050 {
+            closed = true
+            return
+        }
         seen = now
         valid = true
     }

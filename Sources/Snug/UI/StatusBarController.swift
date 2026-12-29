@@ -154,6 +154,8 @@ struct MenuStatusView: View {
                     .font(.callout)
                     if let notice = state.keyboardNotice { Text(notice).font(.callout).foregroundStyle(.secondary) }
                     if let feedback = state.controllerFeedback { Text(feedback).font(.callout) }
+                } else if state.keyboardService == .releaseUnknown || state.keyboardService == .releasing {
+                    Text(state.keyboardResult).font(.callout)
                 }
             }
         }

@@ -171,6 +171,21 @@ struct KeyboardTests {
         #expect(writer.requestID != previous)
     }
 
+    @Test func releaseStatusHasToBelongToThisRequest() {
+        let id = UUID()
+        func result(_ token: UUID, _ age: Double) -> KeyboardService {
+            let data = Data("""
+            {"source":"uuflow","request_id":"\(token)","selection_updated_at":199,"applied":false,"mode":null,
+             "reason":"release_unconfirmed","checked_at":200}
+            """.utf8)
+            return KeyboardService.read(data, installed: true, mode: .off, changedAt: 199,
+                                        now: Date(timeIntervalSince1970: 200 + age), requestID: id)
+        }
+        #expect(result(id, 0) == .releaseUnknown)
+        #expect(result(id, 6) == .unavailable)
+        #expect(result(UUID(), 0) == .unavailable)
+    }
+
     @Test func exactNames() throws {
         var c = AppConfig()
         c.bindController("A", to: .phone)

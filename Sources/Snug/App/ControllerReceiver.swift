@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import ControllerCore
 import SnugCore
+import SnugSystem
 
 /// 被控端的限次试验随主应用退出，不安装独立助手。未显式指定本轮的双方时不建立监听。
 @MainActor
@@ -23,6 +24,8 @@ final class ControllerReceiver {
     private let deadline = Pilot.now + 300_000
     private var pressed = Set<Int>()
     private var pending = false
+    private var grantedAt: UInt64?
+    private var source: (generation: UUID, pid: pid_t, started: Date)?
     private let allowInput: Bool
     private var inputPair = InputPair()
     private var epoch = 0
@@ -73,8 +76,26 @@ final class ControllerReceiver {
         let observation = session.tracked?.observation
         let active = session.isConnected && session.owner?.logName == "UU" && observation?.present == true
         let read = UInt64((observation?.controllerReadStart ?? 0) * 1000)
+        if let source {
+            guard let observation, !observation.inputSuspended, source.generation == observation.inputGeneration,
+                  source.pid == observation.inputPID, source.started == observation.inputProcessStart else { return stop() }
+            if !gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000)) {
+                grantedAt = nil
+                cancelScreenshot()
+                epoch += 1
+                queue.cancel()
+            }
+        }
         gate.sample(active: active, fresh: observation?.controllersFresh == true, names: session.observedControllers, now: read)
-        if !authorized {
+        if source == nil, let observation, !observation.inputSuspended, let generation = observation.inputGeneration,
+           let pid = observation.inputPID, let started = observation.inputProcessStart,
+           gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000)) {
+            source = (generation, pid, started)
+        }
+        if authorized {
+            if grantedAt == nil { grantedAt = Pilot.now }
+        } else {
+            grantedAt = nil
             cancelScreenshot()
             epoch += 1
             queue.cancel()
@@ -83,7 +104,7 @@ final class ControllerReceiver {
     }
 
     private var authorized: Bool {
-        port != nil && !state.quitting && state.accessibilityTrusted && Pilot.now < deadline && gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
+        source != nil && port != nil && !state.quitting && state.accessibilityTrusted && Pilot.now < deadline && gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
             && state.keyboardService == .applied && state.keyboard.mode != .off
     }
 
@@ -103,21 +124,26 @@ final class ControllerReceiver {
         guard length > 0, String(decoding: bytes.prefix(length), as: UTF8.self) ==
                 "/Applications/UURemote.app/Contents/Helpers/UURemoteServer" else { return pass }
         let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        let consumed = MainActor.assumeIsolated { owner.receive(13 + i, down: type == .keyDown, repeated: repeated) }
+        let eventTime = event.timestamp / 1_000_000
+        let consumed = MainActor.assumeIsolated {
+            guard let source = owner.source, source.pid == pid,
+                  ProcessIdentity.start(pid) == source.started else { return false }
+            return owner.receive(13 + i, down: type == .keyDown, repeated: repeated, at: eventTime)
+        }
         return consumed ? nil : pass
     }
 
-    private func receive(_ code: Int, down: Bool, repeated: Bool) -> Bool {
+    private func receive(_ code: Int, down: Bool, repeated: Bool, at eventTime: UInt64) -> Bool {
         if !down { return pressed.remove(code) != nil }
         if pressed.contains(code) { return true }
-        guard authorized else { return false }
+        guard authorized, let grantedAt else { return false }
         if queue.lostFrame || queue.count >= 4 {
             pressed.insert(code)
             return true
         }
         guard !repeated else { return false }
         pressed.insert(code)
-        guard let slot = queue.receive(code, now: Pilot.now) else {
+        guard let slot = queue.receive(code, now: eventTime, delivered: Pilot.now, since: grantedAt) else {
             if queue.lostFrame {
                 epoch += 1
                 cancelScreenshot()
@@ -158,16 +184,16 @@ final class ControllerReceiver {
             Log.info("receiver slot=\(slot) action=\(intent) attempt=1")
             switch intent {
             case .previousSpace, .nextSpace:
-                ok = await switchSpace(previous: intent == .previousSpace, generation: generation)
+                ok = await switchSpace(action, generation)
                 summary = Copy.space
             case .region:
-                ok = await captureRegion(generation)
+                ok = await captureRegion(action, generation)
                 summary = Copy.captured
             case .switchApplication:
-                ok = await switchApplication()
+                ok = await switchApplication(action, generation)
                 summary = Copy.switched
             case .switchInputSource:
-                let source = allowInput && state.keyboard.mode == .windows ? await switchInput() : nil
+                let source = allowInput && state.keyboard.mode == .windows ? await switchInput(action, generation) : nil
                 ok = source != nil
                 summary = Copy.input + "　" + (source ?? "")
             }
@@ -179,19 +205,31 @@ final class ControllerReceiver {
         }
     }
 
+    private func clear(_ key: CGKeyCode? = nil) -> Bool {
+        MacKeyState.clear(action: key, flags: {
+            CGEventSource.flagsState($0 == 0 ? .combinedSessionState : .hidSystemState).rawValue
+        }, key: { CGEventSource.keyState($0 == 0 ? .combinedSessionState : .hidSystemState, key: $1) })
+    }
+
+    /// 完成准备后再校验。已开始发送的按下和抬起必须成对完成。
+    private func mayPerform(_ action: PilotQueue.Action, _ generation: Int, key: CGKeyCode? = nil) -> Bool {
+        guard let source, epoch == generation, CGPreflightPostEventAccess(), AXIsProcessTrusted(),
+              ProcessIdentity.start(source.pid) == source.started, clear(key) else { return false }
+        return authorized && action.fresh(at: Pilot.now)
+    }
+
     private func modifiersReleased(_ generation: Int) async -> Bool {
         let limit = Pilot.now + 850
         while epoch == generation && authorized && Pilot.now < limit {
-            let flags = CGEventSource.flagsState(.combinedSessionState)
-            if flags.intersection([.maskShift, .maskCommand, .maskAlternate, .maskControl]).isEmpty { return true }
+            if clear() { return true }
             do { try await Task.sleep(for: .milliseconds(25)) } catch { return false }
         }
         return false
     }
 
-    private func switchSpace(previous: Bool, generation: Int) async -> Bool {
+    private func switchSpace(_ action: PilotQueue.Action, _ generation: Int) async -> Bool {
         guard authorized, CGPreflightPostEventAccess() else { return false }
-        let key: CGKeyCode = previous ? 123 : 124
+        let key: CGKeyCode = action.intent == .previousSpace ? 123 : 124
         let steps: [(CGKeyCode, Bool, CGEventFlags)] = [
             (59, true, .maskControl), (key, true, .maskControl),
             (key, false, .maskControl), (59, false, [])
@@ -207,6 +245,7 @@ final class ControllerReceiver {
         center.addObserver(witness, selector: #selector(SpaceWitness.changed),
                            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         defer { center.removeObserver(witness) }
+        guard mayPerform(action, generation, key: key) else { return false }
         for event in events { event.post(tap: .cgSessionEventTap) }
         let limit = Pilot.now + 1400
         while epoch == generation && authorized && Pilot.now < limit {
@@ -220,7 +259,7 @@ final class ControllerReceiver {
         if let screenshot, screenshot.isRunning { screenshot.terminate() }
     }
 
-    private func captureRegion(_ generation: Int) async -> Bool {
+    private func captureRegion(_ action: PilotQueue.Action, _ generation: Int) async -> Bool {
         guard authorized, CGPreflightScreenCaptureAccess(), screenshot == nil else { return false }
         let board = NSPasteboard.general
         let start = board.changeCount
@@ -230,6 +269,7 @@ final class ControllerReceiver {
         job.standardInput = FileHandle.nullDevice
         job.standardOutput = FileHandle.nullDevice
         job.standardError = FileHandle.nullDevice
+        guard CGPreflightScreenCaptureAccess(), mayPerform(action, generation) else { return false }
         do { try job.run() } catch { return false }
         screenshot = job
         defer { cancelScreenshot(); screenshot = nil }
@@ -253,10 +293,9 @@ final class ControllerReceiver {
         return (app.processIdentifier, window as! AXUIElement)
     }
 
-    private func switchApplication() async -> Bool {
+    private func switchApplication(_ action: PilotQueue.Action, _ generation: Int) async -> Bool {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.lwouis.alt-tab-macos").count == 1,
-              let before = front(), authorized, CGPreflightPostEventAccess(),
-              CGEventSource.flagsState(.combinedSessionState).intersection([.maskControl, .maskCommand, .maskShift]).isEmpty
+              let before = front(), authorized, clear(48)
         else { return false }
         let steps: [(CGKeyCode, Bool, CGEventFlags)] = [(58,true,.maskAlternate), (48,true,.maskAlternate),
                                                         (48,false,.maskAlternate), (58,false,[])]
@@ -266,6 +305,7 @@ final class ControllerReceiver {
             return e
         }
         guard events.count == steps.count else { return false }
+        guard mayPerform(action, generation, key: 48) else { return false }
         for e in events { e.post(tap: .cgSessionEventTap) }
         do { try await Task.sleep(for: .milliseconds(450)) } catch { return false }
         guard let after = front() else { return false }
@@ -277,7 +317,7 @@ final class ControllerReceiver {
         return Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? T
     }
 
-    private func switchInput() async -> String? {
+    private func switchInput(_ action: PilotQueue.Action, _ generation: Int) async -> String? {
         let abc = "com.apple.keylayout.ABC"
         guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let id: String = property(current, kTISPropertyInputSourceID),
@@ -293,7 +333,8 @@ final class ControllerReceiver {
             if key == abc || languages.contains(where: { $0 == "zh" || $0.hasPrefix("zh-") }) { choices[key] = source }
         }
         guard let wanted = inputPair.next(current: id, abc: abc, chinese: choices.keys.filter { $0 != abc }),
-              let source = choices[wanted], authorized, TISSelectInputSource(source) == noErr else { return nil }
+              let source = choices[wanted], state.keyboard.mode == .windows,
+              mayPerform(action, generation), TISSelectInputSource(source) == noErr else { return nil }
         do { try await Task.sleep(for: .milliseconds(120)) } catch { return nil }
         guard let result = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let actual: String = property(result, kTISPropertyInputSourceID), actual == wanted else { return nil }

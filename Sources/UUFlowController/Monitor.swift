@@ -162,7 +162,7 @@ final class Monitor {
         guard result.valid, sameWindow() else { return drop(.untrusted) }
         var held = Set<ShortcutRouter.Key>()
         if !pilot.router.ready {
-            for k in UInt16(0)...127 where CGEventSource.keyState(.combinedSessionState, key: k) {
+            for k in UInt16(0)...127 where k != 57 && CGEventSource.keyState(.combinedSessionState, key: k) {
                 held.insert(ShortcutRouter.macKey(k))
             }
         }
@@ -197,6 +197,7 @@ final class Monitor {
         let key = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         let flags = event.flags
+        let eventTime = event.timestamp / 1_000_000
         let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
         let consumed = MainActor.assumeIsolated {
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { owner.tapFailed(); return false }
@@ -205,13 +206,23 @@ final class Monitor {
                 return false
             }
             guard physical else { owner.pilot.router.cancelTap(); return false }
-            let down = type == .flagsChanged ? CGEventSource.keyState(.combinedSessionState, key: key) : type == .keyDown
-            return owner.handle(key, down: down, repeated: repeated, flags: flags)
+            let down: Bool
+            if type == .flagsChanged {
+                guard let edge = MacKeyState.edge(key, flags: flags.rawValue) else {
+                    owner.pilot.router.cancelTap()
+                    if key != 57 { owner.drop(.untrusted) }
+                    return false
+                }
+                down = edge
+            } else {
+                down = type == .keyDown
+            }
+            return owner.handle(key, down: down, repeated: repeated, flags: flags, at: eventTime)
         }
         return consumed ? nil : pass
     }
 
-    private func handle(_ raw: UInt16, down: Bool, repeated: Bool, flags: CGEventFlags) -> Bool {
+    private func handle(_ raw: UInt16, down: Bool, repeated: Bool, flags: CGEventFlags, at eventTime: UInt64) -> Bool {
         if Pilot.now >= until || pilot.exhausted { drop(.ended) }
         let key = ShortcutRouter.macKey(raw)
         // 普通输入只在内存中用于取消点按。系统回调内不查询 CLI，不持久化键值。
@@ -223,9 +234,12 @@ final class Monitor {
         let dragging = [CGMouseButton.left, .right, .center].contains {
             CGEventSource.buttonState(.combinedSessionState, button: $0)
         }
-        let blocked = (key == .leftControl || key == .rightControl) &&
-            !flags.intersection([.maskAlternate, .maskShift, .maskCommand]).isEmpty
-        let decision = pilot.router.handle(key, down: down, at: Pilot.now, repeating: repeated,
+        // 点按时长取自原事件，前台身份和投递期限仍按当前时钟核验。
+        let now = Pilot.now
+        let stale = eventTime == 0 || eventTime > now || now - eventTime >= 500
+        let blocked = stale || ((key == .leftControl || key == .rightControl) &&
+            !MacKeyState.controlAlone(raw, flags: flags.rawValue))
+        let decision = pilot.router.handle(key, down: down, at: eventTime, repeating: repeated,
                                            pointerHeld: dragging || blocked)
         if before != pilot.router.destination { lastSent = nil }
         switch decision {
@@ -249,6 +263,10 @@ final class Monitor {
                 }
                 press.flags = []
                 lift.flags = []
+                guard CGPreflightPostEventAccess(), Pilot.now < limit else {
+                    stopSending()
+                    return true
+                }
                 press.postToPid(pid)
                 lift.postToPid(pid)
             }

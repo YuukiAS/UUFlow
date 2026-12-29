@@ -141,6 +141,81 @@ import Testing
         #expect(!interrupted.permits(3))
     }
 
+    @Test func repeatedAndLateSamplesCannotBridgeAFrame() {
+        var g = PilotSession(expected: "neo")
+        g.sample(active: true, fresh: true, names: ["neo"], now: 100)
+        g.sample(active: true, fresh: true, names: ["neo"], now: 75)
+        #expect(!g.permits(100))
+        var other = PilotSession(expected: "neo")
+        other.sample(active: true, fresh: true, names: ["neo"], now: 0)
+        other.sample(active: true, fresh: true, names: ["neo"], now: 1100)
+        #expect(!other.permits(1100))
+    }
+
+    @Test func conflictingModifierRecords() {
+        for (code, side, kind) in [(59, 1, 18), (62, 8192, 18), (58, 32, 19), (61, 64, 19),
+                                   (55, 8, 20), (54, 16, 20), (56, 2, 17), (60, 4, 17)] {
+            let key = UInt16(code)
+            let flags = UInt64(side | (1 << kind))
+            #expect(MacKeyState.edge(key, flags: flags) == true)
+            #expect(MacKeyState.edge(key, flags: 0) == false)
+            #expect(MacKeyState.edge(key, flags: UInt64(side)) == nil)
+            #expect(MacKeyState.edge(key, flags: 1 << kind) == nil)
+            for source in [0, 1] {
+                #expect(!MacKeyState.clear(action: nil, flags: { _ in 0 }, key: { $0 == source && $1 == key }))
+                #expect(!MacKeyState.clear(action: nil, flags: { $0 == source ? flags : 0 }, key: { _, _ in false }))
+            }
+        }
+        #expect(MacKeyState.edge(63, flags: 1 << 23) == true)
+        #expect(MacKeyState.edge(63, flags: 0) == false)
+        #expect(MacKeyState.edge(59, flags: 0x42000) == false)
+        #expect(MacKeyState.edge(62, flags: 0x42001) == true)
+        for key: UInt16 in [48, 123, 124] {
+            #expect(!MacKeyState.clear(action: key, flags: { _ in 0 }, key: { $1 == key && $0 == 1 }))
+        }
+        #expect(MacKeyState.clear(action: 48, flags: { _ in 0x10000 }, key: { _, _ in false }))
+    }
+
+    @Test func delayedDeliveryCannotShortenFrameOrExtendAction() throws {
+        let pair = try #require(PilotPair("2143"))
+        for gap: UInt64 in [400, 401, 450] {
+            var q = PilotQueue(pair)
+            for (i, code) in pair.keys(13).enumerated() {
+                _ = q.receive(code, now: i == 0 ? 100 : 100 + gap, delivered: i == 0 ? 200 : 600)
+            }
+            #expect(q.count == (gap <= 400 ? 1 : 0))
+            #expect(q.next(at: 2301) == nil)
+        }
+    }
+
+    @Test func missingOppositeControlDownDoesNotSwitch() {
+        for (code, mine, other): (UInt16, UInt64, UInt64) in [(59, 1, 8192), (62, 8192, 1)] {
+            for edge in [0, 1, 2] {
+                var router = Router()
+                router.confirm("A")
+                for i in 0...1 {
+                    var flags = i == 0 ? 0x40000 | mine : 0
+                    if edge == i { flags |= 0x40000 | other }
+                    guard let down = MacKeyState.edge(code, flags: flags) else { Issue.record("无效边沿"); return }
+                    _ = router.handle(Router.macKey(code), down: down, at: UInt64(i * 100),
+                                      pointerHeld: !MacKeyState.controlAlone(code, flags: flags))
+                }
+                #expect(router.destination == (edge == 2 ? .remote : .local))
+            }
+        }
+    }
+
+    @Test func queuedBeforeGrant() throws {
+        let pair = try #require(PilotPair("2143"))
+        for start: UInt64 in [920, 995, 1000, 1001] {
+            var q = PilotQueue(pair)
+            for (i, code) in pair.keys(13).enumerated() {
+                _ = q.receive(code, now: start + UInt64(i), delivered: 1020, since: 1000)
+            }
+            #expect(q.count == (start > 1000 ? 1 : 0))
+        }
+    }
+
     @Test func inputPair() {
         var picker = InputPair()
         #expect(picker.next(current: "abc", abc: "abc", chinese: ["one", "two"]) == nil)

@@ -67,6 +67,8 @@ public struct RemoteObservation: Equatable, Sendable {
     public var keyboardPlatform: KeyboardMode?
     /// 服务、控制链或登录会话换代后，旧的按键授权不得随显示重连窗一起保留。
     public var inputGeneration: UUID?
+    public var inputPID: pid_t?
+    public var inputProcessStart: Date?
     public var inputSuspended = false
     public var controllersFresh = true
     public var controllerReadStart: TimeInterval?

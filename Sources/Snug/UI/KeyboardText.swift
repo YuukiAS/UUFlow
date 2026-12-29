@@ -31,6 +31,8 @@ enum KeyboardText {
     static let disconnected = "键盘增强：尚未接入"
     static let unavailable = "键盘增强：暂不可用"
     static let applied = "已生效"
+    static let releasing = "正在等待松键"
+    static let releaseUnknown = "松键未确认，请松开按键"
     static let rules = "控制端规则"
     static let persistent = "长期设置"
     static let binding = "绑定屏幕"
@@ -68,6 +70,8 @@ extension AppState {
         case .missing: KeyboardText.missing
         case .disconnected: helperClosed ? KeyboardText.inactive : KeyboardText.disconnected
         case .unavailable: KeyboardText.unavailable
+        case .releasing: KeyboardText.releasing
+        case .releaseUnknown: KeyboardText.releaseUnknown
         case .applied: keyboard.mode == .off ? KeyboardText.off : KeyboardText.applied
         }
     }

@@ -100,6 +100,8 @@ package final class UURemoteAdapter: RemoteAdapter {
         var observation = signals.observation(streamedDisplay: active && previous == continuity.generation ? capture.display : nil)
         observation.inputSuspended = !available || blocked
         observation.inputGeneration = continuity.generation
+        observation.inputPID = pid
+        observation.inputProcessStart = captureLog.serverStart
         observation.keyboardPlatform = reading.platform
         observation.controllersFresh = reading.fresh
         observation.controllerReadStart = reading.started

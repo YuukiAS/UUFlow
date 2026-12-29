@@ -16,7 +16,12 @@ public struct PilotQueue {
     public var count: Int { pair.count }
     public init(_ pair: PilotPair) { self.pair = pair }
 
-    public mutating func receive(_ code: Int, now: UInt64) -> Int? {
+    public mutating func receive(_ code: Int, now: UInt64, delivered: UInt64? = nil, since: UInt64? = nil) -> Int? {
+        if let since, now <= since { pair.cancel(); return nil }
+        if let delivered, now == 0 || delivered < now || delivered - now > 400 {
+            pair.cancel()
+            return nil
+        }
         guard let intent = pair.accept(code, at: now) else { return nil }
         waiting.append(Action(intent: intent, slot: count, time: now))
         return count

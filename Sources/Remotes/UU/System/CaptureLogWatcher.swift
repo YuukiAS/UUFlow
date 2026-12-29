@@ -7,6 +7,7 @@
 import Foundation
 import RemoteUU
 import SnugCore
+import SnugSystem
 
 @MainActor
 final class CaptureLogWatcher {
@@ -26,7 +27,7 @@ final class CaptureLogWatcher {
     /// 回看还没做完：这期间收到的实时记录先攒在这里
     private var buffered: [CaptureLogRecord]?
     private(set) var serverPID: pid_t?
-    private var serverStart: Date?
+    private(set) var serverStart: Date?
     private(set) var serverGeneration = UUID()
     private var cutoff = Date.distantPast
 
@@ -60,7 +61,7 @@ final class CaptureLogWatcher {
     /// UURemoteServer 换了进程（或没了），旧的推流状态作废
     private func noteServerProcess() {
         let pid = UURemoteApp.serverPID()
-        let start = pid.flatMap { UUCheckRun.processStart($0) }
+        let start = pid.flatMap { ProcessIdentity.start($0) }
         guard pid != serverPID || (start != nil && start != serverStart) else { return }
         if serverPID != nil {
             Log.warn("UURemoteServer 进程变了（\(serverPID.map(String.init) ?? "-") → \(pid.map(String.init) ?? "没在运行")），推流状态重来")

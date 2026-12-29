@@ -264,6 +264,51 @@ struct WorkspaceTests {
         #expect(rig.desk.state.listVisible)
     }
 
+    @Test func cancelReplacementWhileRecordingPlacement() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        rig.journal.clear()
+        let reads = Locked(0)
+        rig.windows.beforeList.withLock { hook in
+            hook = { [weak rig] in
+                if reads.withLock({ $0 += 1; return $0 }) == 2 { rig?.desk.showList() }
+            }
+        }
+        await rig.checkReturns()
+        #expect(reads.withLock { $0 } >= 2)
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.windows.window(service.key)?.frame == finderHome)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("focus ") || $0.hasPrefix("move ") })
+    }
+
+    @Test func visibleExternalFrontWinsOverParkedAfterClose() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        await rig.pull(ghostty)
+        rig.windows.setFrame(safari.key, phoneArea)
+        rig.windows.front.withLock { $0 = safari.key }
+        rig.windows.vanish(ghostty.key)
+        var listFlashed = false
+        rig.set.onChange = { state in
+            if state.desks[.phone]?.listVisible == true { listFlashed = true }
+        }
+        rig.journal.clear()
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(!listFlashed)
+        #expect(rig.desk.state.placed == nil)
+        rig.windows.front.withLock { $0 = finder.key }
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(rig.journal.all.isEmpty)
+    }
+
     @Test func replacementCanRetryMove() async throws {
         let rig = try Rig()
         await rig.ready()
@@ -276,6 +321,65 @@ struct WorkspaceTests {
         rig.windows.refuseMoves { _, _ in false }
         await rig.checkReturns()
         #expect(rig.desk.state.placed?.window == service)
+    }
+
+    @Test func explicitListWinsWhileReplacementFocusIsInFlight() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        rig.windows.beforeFocusReturn.withLock { $0 = { [weak rig] in rig?.desk.showList() } }
+        await rig.checkReturns()
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.windows.window(service.key)?.frame == finderHome)
+    }
+
+    @Test func externalSwitchDuringReplacementWaitDoesNotStealFocus() async throws {
+        let rig = try Rig()
+        rig.windows.add(service.key, frame: finderHome, info: service)
+        await rig.ready()
+        await rig.pull(service)
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        rig.windows.setFrame(finder.key, phoneArea)
+        rig.windows.front.withLock { $0 = finder.key }
+        rig.journal.clear()
+        let replacement = WindowInfo(key: WindowKey(pid: ghostty.key.pid, id: 119), app: ghostty.app,
+                                     bundleID: ghostty.bundleID, title: "new")
+        rig.windows.add(replacement.key, frame: finderHome, info: replacement)
+        await rig.checkReturns()
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.desk.state.placed == nil)
+        #expect(rig.set.state.desks[.phone]?.waitingForReplacement == false)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("focus ") })
+    }
+
+    @Test(arguments: [false, true])
+    func actualSelectionSupersedesReplacementEvenBeforeNextPoll(sameProcess: Bool) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        if sameProcess {
+            rig.windows.add(service.key, frame: finderHome, info: service)
+            await rig.pull(service)
+        }
+        await rig.pull(ghostty)
+        await rig.vanishPlaced(ghostty)
+        if sameProcess {
+            let third = WindowInfo(key: WindowKey(pid: ghostty.key.pid, id: 121), app: ghostty.app,
+                                   bundleID: ghostty.bundleID, title: "new")
+            rig.windows.add(third.key, frame: finderHome, info: third)
+        } else {
+            rig.windows.setFrame(finder.key, phoneArea)
+        }
+        rig.windows.front.withLock { $0 = sameProcess ? service.key : finder.key }
+        rig.journal.clear()
+        await rig.checkReturns()
+        #expect(!rig.desk.state.listVisible)
+        #expect(rig.desk.state.placed?.window == (sameProcess ? service : nil))
+        #expect(rig.set.state.desks[.phone]?.waitingForReplacement == false)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("focus ") })
     }
 
     @Test func resumeTickDoesNotUncoverUntilPlaced() async throws {

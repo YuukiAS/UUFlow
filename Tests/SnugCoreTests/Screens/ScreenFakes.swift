@@ -383,10 +383,13 @@ final class FakeWindows: WindowControl {
 
     private let refusedFocus = Locked<WindowKey?>(nil)
     let front = Locked<WindowKey?>(nil)
+    let beforeFocusReturn = Locked<(@MainActor @Sendable () -> Void)?>(nil)
     func focusedWindow() async -> WindowKey? { front.withLock { $0 } }
     func refuseFocus(_ key: WindowKey) { refusedFocus.withLock { $0 = key } }
     func focus(_ window: WindowKey) async -> Bool {
         journal.add("focus \(window.id)")
+        let hook = beforeFocusReturn.withLock { $0 }
+        await hook?()
         return refusedFocus.withLock { $0 != window }
     }
 

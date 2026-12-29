@@ -364,7 +364,6 @@ public final class DeskSet {
 
     public func showList(on id: ScreenID) {
         guard let desk = desks[id] else { return }
-        env.leftBehind.cancelReturns(on: id)
         desk.showListNow()
         lane.run { await desk.matchWidth() }
     }

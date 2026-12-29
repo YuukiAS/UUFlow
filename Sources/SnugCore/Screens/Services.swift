@@ -52,6 +52,8 @@ public struct WindowLook: Equatable, Sendable {
 /// 除了 exists，读写窗口都经过窗口所在的 App：返回 nil / false 可能只是 App 一时没响应、或者没有辅助功能权限，
 /// 窗口是不是真没了，只有 exists 说了算
 public protocol WindowControl: Sendable {
+    /// 同一应用可有多个窗口。只读当前焦点，不靠标题或进程号猜窗口。
+    func focusedWindow() async -> WindowKey?
     /// 窗口还在不在：问窗口服务器，不经过 App，App 卡住、没有权限都不影响
     func exists(_ window: WindowKey) async -> Bool
     /// 窗口此刻在不在屏上（也问窗口服务器）：最小化、App 被隐藏、关成了隐藏（飞书、微信点关闭只是藏起来）都不在

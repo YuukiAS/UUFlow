@@ -29,6 +29,17 @@ public final class WindowService: WindowControl {
 
     public func exists(_ window: WindowKey) async -> Bool { Self.serverInfo(window) != nil }
 
+    public func focusedWindow() async -> WindowKey? {
+        guard let pid = await MainActor.run(body: { NSWorkspace.shared.frontmostApplication?.processIdentifier }) else { return nil }
+        return await run {
+            let app = AX.application(pid)
+            guard let element = AX.attribute(app, kAXFocusedWindowAttribute),
+                  CFGetTypeID(element) == AXUIElementGetTypeID(),
+                  let id = AX.windowID(element as! AXUIElement), AX.flag(app, kAXFrontmostAttribute) else { return nil }
+            return WindowKey(pid: pid, id: id)
+        }
+    }
+
     public func isShown(_ window: WindowKey) async -> Bool {
         (Self.serverInfo(window)?[kCGWindowIsOnscreen as String] as? Bool) == true
     }

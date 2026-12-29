@@ -179,6 +179,16 @@ public final class Desk {
     private var hiddenSince: TimeInterval?
     /// 发过几个号、排着没做的号、正在做的事（见 Ticket）
     private var issued = 0
+    private var selectionRevision = 0
+    private var automaticRevision: Int?
+    private var stillSelected: Bool { automaticRevision == nil || automaticRevision == selectionRevision }
+
+    private func cancelAutomaticSelection() {
+        selectionRevision += 1
+        replaced = nil
+        state.waitingForReplacement = false
+        env.leftBehind.cancelReturns(on: id)
+    }
     private var queued: [(ticket: Ticket, work: Work)] = []
     private var running: Work? {
         didSet { showWork() }
@@ -210,6 +220,10 @@ public final class Desk {
     /// 点下去：排上号，前面没有别的就马上显示，提示清掉
     @discardableResult
     func begin(_ work: Work) -> Ticket {
+        switch work {
+        case .placing, .opening, .dismissing: cancelAutomaticSelection()
+        default: break
+        }
         issued += 1
         let ticket = Ticket(number: issued)
         queued.append((ticket, work))
@@ -262,10 +276,9 @@ public final class Desk {
 
     func setNotice(_ notice: Notice?) { state.notice = notice }
     func showListNow() {
+        cancelAutomaticSelection()
         hiddenSince = nil
         state.listVisible = true
-        replaced = nil
-        state.waitingForReplacement = false
     }
 
     /// 屏幕模块里这块屏的状态变了。新屏从干净的提示开始：没屏时轮到的动作（比如盯着的退出排进队的放对话框）会留下提示
@@ -358,6 +371,7 @@ public final class Desk {
     private func recordPlacement(_ window: WindowInfo, look: WindowLook, zoom: Bool, from handover: Handover?) async -> Placement? {
         let inherited = handover?.record
         let known = Set(await windows.shownWindows(of: window.key.pid).map(\.key)).subtracting([window.key])
+        guard stillSelected, wanted, !invalidated else { return nil }
         let owed = inherited == nil ? env.leftBehind.owed(by: window, frame: look.frame) : nil
         let record = inherited ?? owed?.record ?? PlacedRecord(
             window: window.key, app: window.app, label: window.label, original: env.originalFrame(look.frame),
@@ -390,6 +404,7 @@ public final class Desk {
     /// 放窗口第三段，铺上屏：先按基准宽度铺，App 卡在自己的最小尺寸上时换档再铺；这时列表还盖着（「正在打开」）。
     /// 铺不上就按账放回去、露出列表，交回 nil
     private func land(_ next: inout Placement) async -> CGRect? {
+        guard stillSelected else { await putBack(next.record); return nil }
         guard let got = await fill(&next) else {
             let notice = await env.unreachable(next.window)
             Log.warn("\(next.window.label) 挪不上屏（\(Self.reason(notice, gone: "刚关了"))），放回去")
@@ -398,6 +413,7 @@ public final class Desk {
             state.notice = notice
             return nil
         }
+        guard stillSelected else { await putBack(next.record); return nil }
         guard await activate(next) else {
             await putBack(next.record)
             await restoreFocus()
@@ -424,6 +440,7 @@ public final class Desk {
     }
 
     private func restoreFocus() async {
+        guard stillSelected else { return }
         await matchWidth()
         guard !state.listVisible, let current = placement else { return }
         await refill(because: "切换失败")
@@ -435,13 +452,8 @@ public final class Desk {
             state.notice = await env.unreachable(next.window)
             return false
         }
-        if let current = placement { parked[current.window.key] = current }
-        parked[next.window.key] = nil
-        placement = next
-        refreshSharedZoom(next.window)
-        replaced = nil
-        state.waitingForReplacement = false
-        state.closeButton = next.closeButton
+        guard stillSelected, wanted, !invalidated else { return false }
+        followManaged(next)
         if !state.recent.suffix(screenFit.recentLimit).contains(where: { $0.key == next.window.key }) {
             state.recent.removeAll { $0.key == next.window.key }
             state.recent.append(next.window)
@@ -449,6 +461,17 @@ public final class Desk {
         state.listVisible = false
         WorkspaceClock.mark("首个窗口已置前")
         return true
+    }
+
+    /// 系统自己切换了窗口。只交换记录，不重新搬窗、放大、激活或重排最近列表。
+    private func followManaged(_ next: Placement) {
+        if let current = placement { parked[current.window.key] = current }
+        parked[next.window.key] = nil
+        placement = next
+        refreshSharedZoom(next.window)
+        replaced = nil
+        state.waitingForReplacement = false
+        state.closeButton = next.closeButton
     }
 
     /// 电脑屏：把窗口挪到这块屏上居中，大小不超过这块屏；不铺满、不调字号。先记账再动手：远端的人看不见别的屏、拖不回去，
@@ -502,14 +525,14 @@ public final class Desk {
     }
 
     /// 把屏上的窗口交出去（接手的屏写下账的那一刻，见 Handover）：不还原，露出列表；这边的账等 transferred 再销
-    func handOver(_ key: WindowKey) {
+    func handOver(_ key: WindowKey, showList: Bool = true) {
         let outgoing = key == placedWindow ? placement?.window : parked[key]?.window
         defer { if let outgoing { refreshSharedZoom(outgoing) } }
         state.recent.removeAll { $0.key == key }
         saved[key] = nil
         if key == placedWindow {
             placement = nil
-            state.listVisible = true
+            if showList { state.listVisible = true }
         } else {
             parked[key] = nil
             publishPlacement()
@@ -844,33 +867,47 @@ public final class Desk {
         for key in parked.keys.sorted(by: Self.order) {
             if let p = parked[key], await !stillExists(key) {
                 handOver(key)
-                await leaveBehind(p.record, current: true)
+                await leaveBehind(p.record)
             }
         }
-        guard let p = placement else { return }
-        guard await stillExists(p.window.key) else {
-            var anotherApp = false
-            if let bounds = screens.bounds(id) {
-                let visible = await windows.windows(in: bounds)
-                anotherApp = visible.keys.contains { key in
-                    key.pid != p.window.key.pid || p.known.contains(key) || parked[key] != nil
-                }
+        let revision = selectionRevision
+        let missing = if let p = placement { await !stillExists(p.window.key) } else { false }
+        var visible: [WindowKey: CGRect] = [:]
+        var front: WindowKey?
+        if !state.listVisible, !state.desktop, (missing || !parked.isEmpty || watchesReplacement),
+           let bounds = screens.bounds(id) {
+            let focused = await windows.focusedWindow()
+            visible = await windows.windows(in: bounds)
+            guard bounds == screens.bounds(id) else { return }
+            if let focused, visible[focused] != nil { front = focused }
+        }
+        guard wanted, !invalidated, state.work == nil, revision == selectionRevision else { return }
+        if missing, let p = placement {
+            // 无焦点时只认唯一可见的其他应用。旧进程的停放窗不是它刚换出的新窗。
+            let alternative = visible.keys.filter { $0.pid != p.window.key.pid }
+            let fallback = alternative.count == 1 ? alternative.first : nil
+            let next = (front ?? fallback).flatMap { parked[$0] }
+            let other = next != nil || !alternative.isEmpty || visible.keys.contains {
+                p.known.contains($0) && parked[$0] == nil
             }
-            guard wanted, !invalidated, state.work == nil else { return }
-            let keepVisible = !state.listVisible && anotherApp
-            let follow = !state.listVisible && !state.desktop && !anotherApp
+            let keep = other || visible.keys.contains { parked[$0] != nil }
+            let follow = !state.listVisible && !state.desktop && !other
             if follow {
                 state.waitingForReplacement = true
                 replaced = (p.window.key.pid, p.known.union(ownedKeys).union(state.recent.map(\.key)), timeline.now + Self.replaceWait)
             }
-            handOver(p.window.key)
-            if keepVisible { state.listVisible = false }
+            handOver(p.window.key, showList: !keep)
+            if let next { followManaged(next) }
             await leaveBehind(p.record, current: follow)
-            if keepVisible { return }
-            await followReplacement()
-            await matchWidth()
+            if follow { await followReplacement() }
+            if !keep { await matchWidth() }
             return
         }
+        if let front, !state.listVisible, !state.desktop {
+            if watchesReplacement, front.pid != replaced?.pid { cancelAutomaticSelection() }
+            if let next = parked[front] { followManaged(next) }
+        }
+        guard let p = placement else { return }
         guard !state.listVisible, !state.desktop, await !windows.isShown(p.window.key),
               let bounds = screens.bounds(id), await windows.windows(in: bounds).isEmpty,
               wanted, !invalidated, state.work == nil, !state.listVisible else {
@@ -929,8 +966,19 @@ public final class Desk {
             state.waitingForReplacement = false
             return
         }
-        guard screens.display(id) != nil, let next = await windows.shownWindows(of: r.pid).first(where: { !r.known.contains($0.key) }) else { return }
-        guard wanted, !invalidated, let current = replaced, current == r, timeline.now < current.until,
+        guard let bounds = screens.bounds(id) else { return }
+        let candidate = await windows.shownWindows(of: r.pid).first(where: { !r.known.contains($0.key) })
+        // 换窗可能发生在两次巡检之间。等窗口枚举返回后再查一次，不能抢走别的应用。
+        if let focus = await windows.focusedWindow(), focus.pid != r.pid || r.known.contains(focus),
+           await windows.windows(in: bounds)[focus] != nil, let current = replaced, current == r,
+           wanted, !invalidated, screens.bounds(id) == bounds {
+            cancelAutomaticSelection()
+            if let next = parked[focus] { followManaged(next) }
+            state.listVisible = false
+            return
+        }
+        guard let next = candidate, wanted, !invalidated, screens.bounds(id) == bounds,
+              let current = replaced, current == r, timeline.now < current.until,
               placement == nil else { return }
         Log.info("\(next.app) 换了个窗口，接着放上屏：\(next.label)")
         if await placeOnItsOwn(next) { replaced = nil; state.waitingForReplacement = false }
@@ -941,6 +989,8 @@ public final class Desk {
     @discardableResult
     func placeOnItsOwn(_ window: WindowInfo) async -> Bool {
         guard state.work == nil else { return false }
+        automaticRevision = selectionRevision
+        defer { automaticRevision = nil }
         await perform(.placing(window)) { await place(window) }
         return placement?.window.key == window.key
     }

@@ -19,6 +19,11 @@ class Gesture {
     Report frame{}, origin{};
     std::uintptr_t device = 0, focus = 0;
     std::uint64_t previous = 0, started = 0;
+    struct Counted {
+        std::uint64_t time;
+        std::uintptr_t source, window;
+        unsigned start, end;
+    } last{};
     bool blocked = true, assembling = false, touching = false;
     unsigned lifted = 0, active[5]{}, activeCount = 0, scanDuration = 0;
     Direction motion = Direction::none;
@@ -29,7 +34,13 @@ class Gesture {
         if (dy >= 1200 && dy > 2 * dx) return y > 0 ? Direction::down : Direction::up;
         return Direction::none;
     }
-    Direction reject() { cancel(); return Direction::none; }
+    Direction reject() {
+        // 坏帧只使当前触点失效，不能让上一串已统计的扫描号重新生效。
+        const auto counted = last;
+        cancel();
+        last = counted;
+        return Direction::none;
+    }
     Direction complete(std::uint64_t now) {
         bool released = true;
         for (unsigned i = 0; i < frame.used; ++i) {
@@ -82,7 +93,16 @@ class Gesture {
         accepted = true;
         touching = !released;
         if (touching) return Direction::none;
-        const Direction result = !blocked && lifted == 7 && scanDuration >= 300 ? motion : Direction::none;
+        Direction result = !blocked && lifted == 7 && scanDuration >= 300 ? motion : Direction::none;
+        // 空闲时允许设备时钟跳变，但一次 16 位回绕前不重复统计刚完成的同一对起止扫描号。
+        if (result != Direction::none) {
+            if (last.source == device && last.window == focus && last.start == origin.scan &&
+                last.end == frame.scan && now - last.time < 6554) {
+                result = Direction::none;
+            } else {
+                last = {now, device, focus, origin.scan, frame.scan};
+            }
+        }
         blocked = false;
         lifted = 0;
         motion = Direction::none;

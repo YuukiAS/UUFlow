@@ -115,14 +115,16 @@ int main() {
     batch.read(frame(65100, 0, 0), 1, 1, 10, 5);
     batch.read(frame(65500, 0, 1800), 1, 1, 10, 5);
     CHECK(batch.read(frame(100, 0, 1800, 3, false), 1, 1, 10, 5) == Direction::down);
-    Gesture repeated;
-    repeated.read(frame(600, 0, 0, 1, false), 1, 1, 1, 5);
-    for (int copy = 0; copy < 2; ++copy) {
-        unsigned t = 10 + 100 * copy;
-        repeated.read(frame(1000, 0, 0), 1, 1, t, 5);
-        repeated.read(frame(1400, 1800, 0), 1, 1, t + 40, 5);
-        CHECK(repeated.read(frame(1800, 1800, 0, 3, false), 1, 1, t + 80, 5)
-              == (copy == 0 ? Direction::right : Direction::none));
+    for (unsigned delay : {100u, 231u, 2000u}) {
+        Gesture repeated;
+        repeated.read(frame(600, 0, 0, 1, false), 1, 1, 1, 5);
+        for (unsigned copy = 0; copy < 3; ++copy) {
+            unsigned t = 10 + delay * copy + (copy == 2 ? 140 : 0);
+            repeated.read(frame(1000, 0, 0), 1, 1, t, 5);
+            repeated.read(frame(1400, 1800, 0), 1, 1, t + 40, 5);
+            CHECK(repeated.read(frame(1800, 1800, 0, 3, false), 1, 1, t + 80, 5)
+                  == (copy == 0 ? Direction::right : Direction::none));
+        }
     }
     for (unsigned repeat = 0; repeat < 2; ++repeat) {
         auto missing = armed();

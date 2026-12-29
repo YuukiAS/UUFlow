@@ -4,7 +4,7 @@
 #include <string>
 
 namespace uu {
-struct Proof { uint64_t measured; bool valid; };
+struct Proof { uint64_t measured; bool valid; bool disconnected = false; };
 struct Probe {
     virtual uint64_t now() = 0;
     virtual void cancel() = 0;
@@ -23,7 +23,8 @@ private:
     const uint64_t deadline;
     Router router;
     int reason = 6, count = 0, logged = 0, posted = 0;
-    bool sample = false, stopped = false, sent = false;
+    bool sample = false, stopped = false, sent = false, confirmed = false;
+    std::optional<uint64_t> focusedSince;
     Router::View displayed;
     std::optional<Router::View> pressed;
     std::optional<uint64_t> measured, drainStart;

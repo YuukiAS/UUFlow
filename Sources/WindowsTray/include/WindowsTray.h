@@ -6,7 +6,7 @@ extern "C" {
 #endif
 // 回调仅在拥有托盘和低级事件钩子的 UI 线程上调用。
 typedef int32_t (*UFHandler)(int32_t kind, int32_t key, int32_t flags);
-enum { UF_REFRESH=0, UF_KEY=1, UF_BLUR=2, UF_CHOICE=3, UF_SAMPLE=4, UF_MOUSE=5, UF_ERROR=6, UF_PRESS=7, UF_RELEASE=8, UF_QUIT=9 };
+enum { UF_REFRESH=0, UF_KEY=1, UF_BLUR=2, UF_CHOICE=3, UF_SAMPLE=4, UF_MOUSE=5, UF_ERROR=6, UF_PRESS=7, UF_RELEASE=8, UF_QUIT=9, UF_DISCONNECTED=10 };
 int32_t uf_run(UFHandler callback, const char *title, const char *executable, const char *focusClass, int32_t test);
 int32_t uf_focused(void);
 int32_t uf_injected(void);

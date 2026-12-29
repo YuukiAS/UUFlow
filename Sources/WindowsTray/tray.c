@@ -6,6 +6,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <stdint.h>
 #include <wchar.h>
@@ -13,7 +14,7 @@
 
 enum { TRAY = WM_APP + 1, CHANGE = 100, SAMPLE, QUIT };
 static UFHandler dispatch;
-static HWND panel, line[16], change, sample, target, focusWindow;
+static HWND panel, line[16], change, sample, target, focusWindow, focusRoot, tips;
 static WNDPROC buttonProc;
 static wchar_t focusClass[256];
 static DWORD targetPid, focusPid;
@@ -34,7 +35,7 @@ static const wchar_t *const reasons[] = {
     L"尚未指定远控窗口，快捷键留在本机", L"转发异常，已回本机",
     L"试用已结束，已回本机", L"远控窗口已失焦，已回本机",
     L"无法确认远端，已回本机", L"远端操作待确认", L"仍无法确认远端，保持本机",
-    L"已回本机，上次远端操作待确认"
+    L"已回本机，上次远端操作待确认", L"连接已变，请在两端重新配对"
 };
 
 static int px(int units) { return MulDiv(units, scale, 96); }
@@ -99,8 +100,8 @@ int32_t uf_focused(void) {
         if (!GetClassNameW(info.hwndFocus, kind, 256) || wcscmp(kind, focusClass)) return 0;
     } else if (info.hwndFocus != target) return 0;
     // 单轮只认首次确认的操控控件。聊天框和同名子窗口不可接力。
-    if (!focusWindow) { focusWindow = info.hwndFocus; focusPid = pid; }
-    return focusPid == pid && focusWindow == info.hwndFocus;
+    if (!focusWindow) { focusWindow = info.hwndFocus; focusPid = pid; focusRoot = target; }
+    return focusPid == pid && focusRoot == target && focusWindow == info.hwndFocus;
 }
 
 // 只向已匹配的窗口发送保留功能键。PostMessage 成功也不能当作远端执行。
@@ -199,6 +200,12 @@ static LRESULT CALLBACK guardButton(HWND window, UINT msg, WPARAM w, LPARAM l) {
     return result;
 }
 
+static TTTOOLINFOW nameTip(HWND child, wchar_t *value) {
+    TTTOOLINFOW tool = { .cbSize = TTTOOLINFOW_V2_SIZE, .uFlags = TTF_IDISHWND | TTF_SUBCLASS,
+                         .hwnd = panel, .uId = (UINT_PTR)child, .lpszText = value };
+    return tool;
+}
+
 static BOOL setup(void) {
     DWORD light = 1, bytes = sizeof(light);
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -213,8 +220,8 @@ static BOOL setup(void) {
     line[0] = control(L"STATIC", L"UUFlow", 46, 13, 165, 26, 0, 0, bold);
     line[1] = control(L"STATIC", L"按键转发待验", 213, 13, 111, 26, SS_RIGHT, 0, normal);
     line[2] = control(L"STATIC", L"系统快捷键去向", 20, 55, 114, 23, 0, 0, normal);
-    line[13] = control(L"STATIC", L"", 136, 55, 188, 23, SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, normal);
-    line[3] = control(L"STATIC", L"", 20, 78, 304, 33, SS_ENDELLIPSIS | SS_NOPREFIX, 0, large);
+    line[13] = control(L"STATIC", L"", 136, 55, 188, 23, SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS | SS_NOTIFY, 0, normal);
+    line[3] = control(L"STATIC", L"", 20, 78, 304, 33, SS_ENDELLIPSIS | SS_NOPREFIX | SS_NOTIFY, 0, large);
     line[4] = control(L"STATIC", L"", 20, 111, 304, 41, SS_NOPREFIX, 0, normal);
     const wchar_t *keys[] = { L"画面来源", L"远端 Mac 按键映射", L"远端输入源", L"本机大写" };
     for (int i=0; i<4; i++) {
@@ -223,6 +230,16 @@ static BOOL setup(void) {
         line[6+2*i] = control(L"STATIC", L"待确认", 199, y, 125, 26, SS_RIGHT, 0, bold);
     }
     for (int i=0; i<14; i++) if (!line[i]) return FALSE;
+    INITCOMMONCONTROLSEX classes = { sizeof(classes), ICC_WIN95_CLASSES };
+    if (!InitCommonControlsEx(&classes)) return FALSE;
+    tips = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, NULL,
+                           WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, panel, NULL, GetModuleHandleW(NULL), NULL);
+    if (!tips) return FALSE;
+    SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, px(320));
+    for (int i=3; i<=13; i+=10) {
+        TTTOOLINFOW tool = nameTip(line[i], L"");
+        if (!SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&tool)) return FALSE;
+    }
     change = control(L"BUTTON", L"重新确认，保持本机", 16, 337, 312, 37, WS_TABSTOP, CHANGE, bold);
     if (!change) return FALSE;
     buttonProc = (WNDPROC)SetWindowLongPtrW(change, GWLP_WNDPROC, (LONG_PTR)guardButton);
@@ -234,7 +251,17 @@ static BOOL setup(void) {
 static void text(HWND child, const wchar_t *value) {
     wchar_t old[640];
     GetWindowTextW(child, old, 640);
-    if (wcscmp(old, value)) SetWindowTextW(child, value);
+    if (!wcscmp(old, value)) return;
+    SetWindowTextW(child, value);
+    if (child == line[3] || child == line[13]) {
+        // 设备名最长 200 字。两处省略的标签都可悬停核对全名，失焦后同步撤去。
+        static wchar_t labels[2][640];
+        wchar_t *full = labels[child == line[13]];
+        wcscpy_s(full, 640, value);
+        TTTOOLINFOW tool = nameTip(child, full);
+        SendMessageW(tips, TTM_POP, 0, 0);
+        SendMessageW(tips, TTM_UPDATETIPTEXTW, 0, (LPARAM)&tool);
+    }
 }
 
 void uf_display(int32_t ready, int32_t remote, int32_t demo, const char *name, int32_t reason) {
@@ -245,13 +272,13 @@ void uf_display(int32_t ready, int32_t remote, int32_t demo, const char *name, i
     text(line[3], headline);
     swprintf(headline, 630, L"可切到　%ls", label);
     text(line[13], ready && !remote ? headline : L"");
-    text(line[4], reason == 0 && remote ? L"只在远控窗口聚焦时生效" : reasons[reason >= 0 && reason <= 9 ? reason : 3]);
+    text(line[4], reason == 0 && remote ? L"只在远控窗口聚焦时生效" : reasons[reason >= 0 && reason <= 10 ? reason : 3]);
     if (!testing) {
         // 低级钩子在系统更新切换态之前触发，回到 UI 循环再读本机实际状态。
         int caps = GetKeyState(VK_CAPITAL) & 1;
         if (localCaps != caps) { localCaps = caps; text(line[12], caps ? L"开启" : L"关闭"); }
     }
-    BOOL ended = reason == 3 || reason == 4 || reason == 9;
+    BOOL ended = reason == 3 || reason == 4 || reason == 9 || reason == 10;
     EnableWindow(change, !ended && (!isolated || demo));
     if (isolated && !!(GetWindowLongPtrW(change, GWL_STYLE) & WS_VISIBLE) != !!demo)
         ShowWindow(change, demo ? SW_SHOWNA : SW_HIDE);
@@ -271,8 +298,15 @@ static void refresh(void) {
         HWND front = GetForegroundWindow();
         DWORD pid = 0;
         BOOL matched = match(front, &pid);
+        DWORD owner = 0;
+        // 失焦允许回到原控件，原控件或进程消失则结束这一轮。禁止同名新窗口接手。
+        if (focusWindow && (!GetWindowThreadProcessId(focusWindow, &owner) || owner != focusPid ||
+                            GetAncestor(focusWindow, GA_ROOT) != focusRoot ||
+                            (matched && (front != focusRoot || pid != focusPid)))) {
+            if (dispatch(UF_DISCONNECTED, 0, 0)) stopHooks();
+        }
         if (target && (!matched || front != target || pid != targetPid)) lose();
-        if (matched && !target) { target = front; targetPid = pid; }
+        if (active && matched && !target) { target = front; targetPid = pid; }
     }
     if (dispatch(UF_REFRESH, 0, 0) && active) stopHooks();
     if (closing && !active) PostQuitMessage(0);
@@ -350,6 +384,21 @@ static BOOL exercise(void) {
         if (!!IsWindowEnabled(change) != (i != 3)) return FALSE;
     }
     if (!GetWindowTextW(line[10], result, 256) || wcscmp(result, L"待确认")) return FALSE;
+    char name[201];
+    for (int i=0; i<200; ++i) name[i] = i == 199 ? 'Z' : 'A';
+    name[200] = 0;
+    for (int i=0; i<2; ++i) {
+        uf_display(1, i, 0, name, 0);
+        HWND field = line[i ? 3 : 13];
+        wchar_t expected[256] = {0};
+        if (GetWindowTextW(field, expected, 256) < 200 || expected[wcslen(expected)-1] != L'Z') return FALSE;
+        result[0] = 0;
+        TTTOOLINFOW tool = nameTip(field, result);
+        SendMessageW(tips, TTM_GETTEXTW, 256, (LPARAM)&tool);
+        if (wcscmp(expected, result)) return FALSE;
+    }
+    uf_display(0, 0, 0, "", 10);
+    if (IsWindowEnabled(change) || GetWindowTextLengthW(line[13])) return FALSE;
     return !active && !keyboard && !pointer && !foreground;
 }
 

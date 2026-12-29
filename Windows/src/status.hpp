@@ -7,8 +7,10 @@ struct Profile {
     std::string id, window, label, executable, focusClass;
 };
 std::optional<Profile> parseProfile(const std::string& json);
+enum class Connection { unknown, connected, disconnected };
+Connection connection(const std::string& json, const std::string& id);
 bool matches(const std::string& json, const std::string& id);
-bool query(const std::wstring& cli, const std::string& id);
+Connection query(const std::wstring& cli, const std::string& id);
 
 class Status final : public Probe {
 public:
@@ -18,7 +20,7 @@ public:
     std::optional<Proof> poll() override;
 private:
     std::string id;
-    std::future<bool> job;
+    std::future<Connection> job;
     bool cancelled = false;
     std::optional<uint64_t> started;
 };

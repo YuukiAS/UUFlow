@@ -14,6 +14,7 @@ final class WindowsController: @unchecked Sendable {
     private var sample = false
     private var failed = false
     private var sent: UInt64?
+    private var focused = false
     private let deadline = Pilot.now + 300_000
     private let test: Bool
 
@@ -24,10 +25,11 @@ final class WindowsController: @unchecked Sendable {
     }
 
     private var isolated: Bool { profile?.executable?.isEmpty != false || pair == nil }
-    private var ended: Bool { pilot.exhausted || Pilot.now >= deadline }
+    private var ended: Bool { pilot.sessionEnded || pilot.exhausted || Pilot.now >= deadline }
 
     private func drop(_ reason: R.Reason) {
         if reason == .failure { failed = true }
+        if reason == .lostFocus { focused = false }
         pilot.invalidate(reason)
         probe.cancel()
         sent = nil
@@ -36,10 +38,16 @@ final class WindowsController: @unchecked Sendable {
     private func refresh() {
         guard !isolated, !failed, let profile else { return }
         if ended { return drop(.ended) }
-        guard uf_focused() != 0, let cli = uf_cli() else { return drop(.lostFocus) }
+        guard let cli = uf_cli() else { return drop(.untrusted) }
+        let front = uf_focused() != 0
+        if !front { drop(.lostFocus) }
+        else if !focused { probe.cancel(); focused = true }
+        guard front || pilot.connectedOnce else { return }
         pilot.check(focused: true, at: Pilot.now)
         guard let proof = probe.poll(cli: URL(fileURLWithPath: String(cString: cli)), id: profile.deviceId) else { return }
-        guard proof.valid, uf_focused() != 0 else { return drop(.untrusted) }
+        if proof.connection == .disconnected { return pilot.reject(.disconnected) }
+        guard front else { return }
+        guard proof.connection == .connected, uf_focused() != 0 else { return drop(.untrusted) }
         var held = Set<R.Key>()
         if !pilot.router.ready {
             guard uf_injected() == 0 else { return }
@@ -89,6 +97,7 @@ final class WindowsController: @unchecked Sendable {
         if sample { reason = 1 }
         else if isolated { reason = 2 }
         else if failed { reason = 3 }
+        else if pilot.sessionEnded { reason = 10 }
         else if ended { reason = 4 }
         else if pilot.router.reason == .lostFocus { reason = 5 }
         else if !pilot.router.ready { reason = 6 }
@@ -104,6 +113,7 @@ final class WindowsController: @unchecked Sendable {
         switch kind {
         case Int32(UF_REFRESH): refresh()
         case Int32(UF_KEY): return event(vk, flags: flags)
+        case Int32(UF_DISCONNECTED): if !isolated { pilot.endConnection() }
         case Int32(UF_BLUR): if !isolated { drop(.lostFocus) }
         case Int32(UF_PRESS): pressed = displayed; return 0
         case Int32(UF_RELEASE): pressed = nil; return 0

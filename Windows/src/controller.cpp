@@ -12,9 +12,10 @@ void Controller::drop(int code) {
     if (stopped) return;
     if (router.ready()) router.reset();
     measured.reset();
-    probe.cancel();
+    if (code == 5) focusedSince.reset();
+    if (code != 5 || reason != 5) probe.cancel();
     reason = code;
-    stopped = code == 3 || code == 4 || code == 9;
+    stopped = code == 3 || code == 4 || code == 9 || code == 10;
     sent = false;
 }
 
@@ -27,11 +28,18 @@ void Controller::guardFocus() {
 void Controller::refresh() {
     if (isolated || stopped) return;
     guardFocus();
-    if (stopped || !uf_focused()) return;
+    if (stopped) return;
+    const bool front = uf_focused();
+    if (!front && !confirmed) return;
+    if (front && !focusedSince) focusedSince = probe.now();
     const auto proof = probe.poll();
     if (!proof) return;
     const auto tick = probe.now();
-    if (!proof->valid || tick < proof->measured || tick - proof->measured > 900 || !uf_focused())
+    // 失焦期间只采纳断连证据，绝不借此恢复目标。
+    const bool timely = tick >= proof->measured && tick - proof->measured <= 900;
+    if (confirmed && proof->disconnected) return drop(10);
+    if (!front) return;
+    if (!proof->valid || !timely || !focusedSince || proof->measured < *focusedSince || !uf_focused())
         return drop(6);
     if (!router.ready()) {
         if (uf_injected()) return;
@@ -41,6 +49,7 @@ void Controller::refresh() {
         router.confirm(held);
     }
     measured = proof->measured;
+    confirmed = true;
     reason = 0;
 }
 
@@ -99,6 +108,7 @@ int Controller::process(int kind, int key, int flags) {
     switch (kind) {
     case UF_REFRESH: refresh(); break;
     case UF_KEY: return event(key, flags);
+    case UF_DISCONNECTED: if (!isolated) drop(10); break;
     case UF_BLUR: if (!isolated) drop(5); break;
     case UF_PRESS: pressed = displayed; return 0;
     case UF_RELEASE: pressed.reset(); return 0;

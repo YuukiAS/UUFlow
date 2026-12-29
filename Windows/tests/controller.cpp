@@ -30,7 +30,7 @@ class Fake : public Probe {
 public:
     std::optional<Proof> next;
     uint64_t now() override { return tick; }
-    void cancel() override { next.reset(); }
+    void cancel() override { if (next && !next->disconnected) next.reset(); }
     std::optional<Proof> poll() override { auto proof = next; next.reset(); return proof; }
 };
 
@@ -78,6 +78,57 @@ int main(int argc, char** argv) try {
     check(remote && sample && !demo.process(UF_KEY, 20, 1), "sample intercepted");
     demo.process(UF_SAMPLE);
     check(!sample && !remote && !sends, "sample leaked");
+
+    Controller reconnect(probe, "1234", "demo");
+    probe.next = Proof{tick, false, true};
+    check(!reconnect.process(UF_REFRESH) && !ready, "no connection yet");
+    probe.next = Proof{tick, true};
+    reconnect.process(UF_REFRESH);
+    reconnect.process(UF_CHOICE);
+    check(remote, "not connected");
+    probe.next = Proof{tick, false};
+    check(!reconnect.process(UF_REFRESH) && !ready, "transient failure ended pair");
+    probe.next = Proof{tick, true};
+    reconnect.process(UF_REFRESH);
+    check(ready && !remote, "transient failure kept route");
+    probe.next = Proof{tick, false, true};
+    check(reconnect.process(UF_REFRESH) && !ready && reason == 10, "disconnect reused pair");
+    probe.next = Proof{tick, true};
+    reconnect.process(UF_REFRESH);
+    reconnect.process(UF_CHOICE);
+    check(!ready && !remote && !sends && reason == 10, "reconnect accepted old pair");
+    probe.next.reset();
+
+    for (int lost : {UF_BLUR, UF_DISCONNECTED}) {
+        Controller missing(probe, "1234", "demo");
+        probe.next = Proof{tick, true};
+        missing.process(UF_REFRESH);
+        missing.process(UF_CHOICE);
+        check(remote, "no route before disconnect");
+        focused = false;
+        missing.process(lost);
+        if (lost == UF_BLUR) {
+            probe.next = Proof{tick, false, true};
+            missing.process(UF_REFRESH);
+        }
+        check(!ready && !remote && reason == 10, "lost session while unfocused");
+        focused = true;
+        probe.next = Proof{tick, true};
+        check(missing.process(UF_REFRESH) && reason == 10, "reconnected during blur");
+        probe.next.reset();
+    }
+
+    for (bool blur : {false, true}) for (int delay : {901, 1500, 5000}) {
+        Controller delayed(probe, "1234", "demo");
+        probe.next = Proof{tick, true};
+        delayed.process(UF_REFRESH);
+        check(ready, "delayed fixture not ready");
+        if (blur) { focused = false; delayed.process(UF_BLUR); }
+        probe.next = Proof{tick, false, true};
+        tick += delay;
+        check(delayed.process(UF_REFRESH) && !ready && reason == 10, "late disconnect discarded");
+        focused = true;
+    }
 
     Controller latency(probe, "1234", "demo");
     tick = 1000;

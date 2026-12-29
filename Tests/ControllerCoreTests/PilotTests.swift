@@ -62,6 +62,63 @@ import Testing
         #expect(!p.router.ready)
     }
 
+    @Test func firstReadingCannotReportEndOrAcceptMalformedSuccess() {
+        let p = Pilot(platform: .mac)
+        #expect(p.router.reason == .untrusted)
+        for field in [#""success":1"#, #""code":false"#, #""code":null"#] {
+            let payload = Data(#"{\#(field),"data":{"connections":[\#(row)]}}"#.utf8)
+            #expect(!Pilot.matches(payload, target: "abc"))
+        }
+    }
+
+    #if os(macOS)
+    @Test func delayedDisconnectSurvivesFocusChange() async throws {
+        let cli = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try "#!/bin/sh\nprintf '%s' '{\"data\":{\"connections\":[]}}'\n".write(to: cli, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: cli) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let front = StatusProbe(), away = StatusProbe()
+        for probe in [front, away] { #expect(probe.poll(cli: cli, id: "A") == nil) }
+        away.cancel()
+        try await Task.sleep(for: .milliseconds(1100))
+        for probe in [front, away] {
+            #expect(probe.poll(cli: cli, id: "A")?.connection == .disconnected)
+        }
+    }
+    #endif
+
+    @Test func connectionProof() {
+        for payload in [status(""), status(row.replacingOccurrences(of: "abc", with: "xyz")),
+                        status(row.replacingOccurrences(of: "connected", with: "offline")),
+                        status(row.replacingOccurrences(of: "connected", with: "disconnected"))] {
+            #expect(Pilot.connection(payload, target: "abc") == .disconnected)
+        }
+        for payload in [Data(), status(row + "," + row), status("{}"), status(row.replacingOccurrences(of: "connected", with: "connecting")),
+                        Data(#"{"success":false,"data":{"connections":[]}}"#.utf8)] {
+            #expect(Pilot.connection(payload, target: "abc") == .unknown)
+        }
+    }
+
+    @Test(arguments: [ShortcutRouter.Platform.mac, .windows])
+    func disconnectAfterTransientLoss(_ platform: ShortcutRouter.Platform) {
+        var p = Pilot(platform: platform)
+        p.reject(.disconnected)
+        #expect(!p.sessionEnded)
+        p.observe("abc", at: 0)
+        p.router.select(.remote)
+        p.reject(.unknown)
+        #expect(!p.sessionEnded && !p.router.ready && p.router.destination == .local)
+        p.observe("abc", at: 40)
+        #expect(p.router.ready && p.router.destination == .local)
+        let old = p.router
+        p.invalidate(.lostFocus)
+        p.reject(.disconnected)
+        p.observe("abc", at: 50)
+        p.choose(from: old)
+        #expect(p.sessionEnded && !p.router.ready && p.router.destination == .local)
+        #expect(p.router.reason == .ended)
+    }
+
     @Test func evidence() {
         #expect(Pilot.matches(status(row), target: "abc"))
         for payload in [status(row + "," + row), status(""), status(row.replacingOccurrences(of: "connected", with: "connecting")),

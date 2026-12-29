@@ -22,6 +22,11 @@ int wmain(int argc, wchar_t** argv) try {
                    "{\"success\":1," + body(item), std::string(262145, ' ') + ok,
                    std::string("{"), "{" + body(R"({"deviceId":"A","connectionState":"offline"})")})
         check(!matches(s, "A"));
+    check(connection("{" + body(""), "A") == Connection::disconnected);
+    check(connection(ok, "B") == Connection::disconnected);
+    check(connection("{" + body(R"({"deviceId":"A","connectionState":"offline"})"), "A") == Connection::disconnected);
+    check(connection("{" + body(item + "," + item), "A") == Connection::unknown);
+    check(connection("{\"success\":false," + body(""), "A") == Connection::unknown);
     auto profile = R"({"deviceId":"A","window":"W","label":"L","controlling":true,"executable":"bin.exe"})";
     check(parseProfile(profile).has_value());
     for (std::string field : {"false", "1", "\"true\"", "null"})
@@ -31,7 +36,7 @@ int wmain(int argc, wchar_t** argv) try {
     check(argc == 2);
     for (auto mode : {L"ok", L"error", L"timeout", L"overflow", L"ok"}) {
         check(SetEnvironmentVariableW(L"UF_FIXTURE", mode) != 0);
-        check(query(argv[1], "A") == (std::wstring_view(mode) == L"ok"));
+        check(query(argv[1], "A") == (std::wstring_view(mode) == L"ok" ? Connection::connected : Connection::unknown));
     }
     std::cout << "profile, target identity, invalid JSON, CLI timeout, output limit, recovery passed\n";
 } catch (...) { return 1; }

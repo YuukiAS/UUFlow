@@ -69,7 +69,7 @@ try {
         foreach ($dll in $libraries) {
             Write-Result ($prefix + "import=$dll")
             if ($prefix -eq 'touchpad.' -and $dll -eq 'hid.dll') { continue }
-            if ($dll -notmatch '^(kernel32|user32|gdi32|shell32|advapi32|dwmapi|ole32|oleaut32|combase|rpcrt4|bcrypt|ntdll|shcore|api-ms-win-(core|security|eventing|shcore)-[a-z0-9-]+)\.dll$') {
+            if ($dll -notmatch '^(kernel32|user32|gdi32|shell32|advapi32|dwmapi|comctl32|ole32|oleaut32|combase|rpcrt4|bcrypt|ntdll|shcore|api-ms-win-(core|security|eventing|shcore)-[a-z0-9-]+)\.dll$') {
                 throw "Unexpected import $dll"
             }
         }

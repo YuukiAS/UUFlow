@@ -11,6 +11,7 @@ extension RenderSamples {
     private static func controllerSamples(windows: Bool) -> [RenderSample] {
         typealias T = ControllerText
         var states: [(String, ShortcutRouter.Reason?, Bool)] = [
+            ("idle", .untrusted, false), ("trial", nil, true), ("disconnected", .ended, false),
             ("local", nil, false), ("remote", nil, true), ("lost", .lostFocus, false),
             ("unknown", .untrusted, false), ("ended", .ended, false), ("failed", .failure, false),
             ("long", nil, true), ("bypass", nil, true), ("held", nil, true), ("other", nil, true),
@@ -19,7 +20,7 @@ extension RenderSamples {
         if windows {
             states += [("caps-on", nil, true), ("caps-unknown", nil, true), ("lost-on", .lostFocus, false)]
         }
-        let height: CGFloat = windows ? 386 : 350
+        let height: CGFloat = windows ? 430 : 394
         return states.flatMap { tag, reason, remote in
             [false, true].map { dark in
                 let name = (windows ? "thinkpad-" : "neo-") + tag + (dark ? "-dark" : "")
@@ -30,20 +31,29 @@ extension RenderSamples {
                     example.confirm(target)
                     if remote { example.select(.remote) }
                     if let reason { example.reset(reason) }
-                    let showDetails = reason == nil
+                    // 只有指定映射对照图模拟提供额外回报，普通入口没有证据就显示待确认。
+                    let showDetails = ["held", "other", "off", "bypass"].contains(tag)
+                    let isolated = tag == "idle" || tag == "trial"
+                    let message: String? = switch tag {
+                    case "trial": T.preview
+                    case "idle": T.idle
+                    case "disconnected": T.disconnected
+                    default: nil
+                    }
                     let layout = switch tag {
                     case "held": windows ? T.retainedWindows : T.retained
                     case "other": windows ? T.mac : T.winLayout
                     case "off": T.disabledMapping
                     default: windows ? T.windows : T.mac
                     }
-                    return AnyView(ControllerPanel(router: example, device: windows ? T.pc : T.neo,
+                    return AnyView(ControllerPanel(router: example, device: windows ? "Windows" : isolated ? T.macDevice : T.neo,
                                                    display: showDetails ? (tag == "bypass" ? T.original : T.screen) : nil,
                                                    mapping: showDetails ? layout : nil,
-                                                   recheck: { tag == "retry" ? nil : target },
                                                    sizeFactor: tag == "large" ? 1.2 : 1,
-                                                   failed: tag == "retry", chord: tag == "chord")
-                        .frame(width: 344, height: height))
+                                                   failed: tag == "retry", chord: tag == "chord", reasonText: message,
+                                                   trial: tag == "trial", isolated: isolated,
+                                                   needsRestart: reason == .ended || reason == .failure)
+                        .withFooter(toggle: {}, quit: {}))
                 }
             }
         }

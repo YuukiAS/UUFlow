@@ -14,7 +14,7 @@ let package = Package(
     targets: controller + [
         .target(name: "WindowsTray", linkerSettings: [
             .linkedLibrary("user32"), .linkedLibrary("gdi32"), .linkedLibrary("shell32"),
-            .linkedLibrary("advapi32"), .linkedLibrary("dwmapi")
+            .linkedLibrary("advapi32"), .linkedLibrary("dwmapi"), .linkedLibrary("comctl32")
         ]),
         .executableTarget(name: "WindowsController", dependencies: ["WindowsTray", "ControllerCore"],
                           linkerSettings: [.unsafeFlags(["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup"])]),

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Dispatch
 
 /// 接收入口先拒绝无效配对和第二个主程序，再触及实际工作区。
@@ -43,6 +44,8 @@ public struct PilotProfile: Decodable, Sendable {
 public struct Pilot: Sendable {
     public var router: ShortcutRouter
     private var proof: UInt64?
+    public private(set) var connectedOnce = false
+    public private(set) var sessionEnded = false
     private var drainStarted: UInt64?
     private var tailRepeats: UInt64 = 0
     public private(set) var count = 0
@@ -51,6 +54,7 @@ public struct Pilot: Sendable {
 
     public init(platform: ShortcutRouter.Platform) {
         router = ShortcutRouter(platform: platform)
+        router.reset(.untrusted)
     }
 
     /// 终态不再投递，只等待已截获的键松开。漏收松键时用物理状态兜底。
@@ -64,24 +68,54 @@ public struct Pilot: Sendable {
         return now >= start && now - start >= 5000 && !held()
     }
 
-    public static func matches(_ data: Data, target: String) -> Bool {
+    public enum Connection: Sendable { case connected, unknown, disconnected }
+
+    public static func connection(_ data: Data, target: String) -> Connection {
         guard !target.isEmpty, data.count <= 262144,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["success"] == nil || object["success"] as? Bool == true,
-              object["code"] == nil || object["code"] as? Int == 0,
               let result = object["data"] as? [String: Any],
-              let rows = result["connections"] as? [[String: Any]], rows.count == 1,
-              rows[0]["deviceId"] as? String == target,
-              rows[0]["connectionState"] as? String == "connected" else { return false }
-        return true
+              let rows = result["connections"] as? [[String: Any]] else { return .unknown }
+        // Foundation 的 NSNumber 会把 1 当成 true、false 当成 0。只认原始 JSON 类型。
+        if let flag = object["success"] {
+            guard let n = flag as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID(), n.boolValue else { return .unknown }
+        }
+        if let code = object["code"] {
+            guard let n = code as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n == 0 else { return .unknown }
+        }
+        if rows.isEmpty { return .disconnected }
+        guard rows.count == 1, let id = rows[0]["deviceId"] as? String,
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              id.count <= 200, id.rangeOfCharacter(from: .controlCharacters) == nil,
+              let state = rows[0]["connectionState"] as? String else { return .unknown }
+        switch state {
+        case "connected": return id == target ? .connected : .disconnected
+        case "offline", "disconnected", "ended": return .disconnected
+        default: return .unknown
+        }
+    }
+
+    public static func matches(_ data: Data, target: String) -> Bool {
+        connection(data, target: target) == .connected
+    }
+
+    /// 不完整的读取只回本机。首次确认之后，明确断开或更换目标必须在两端重新配对。
+    public mutating func reject(_ evidence: Connection) {
+        if connectedOnce && evidence == .disconnected { return endConnection() }
+        invalidate(sessionEnded ? .ended : .untrusted)
+    }
+
+    public mutating func endConnection() {
+        sessionEnded = true
+        invalidate(.ended)
     }
 
     public mutating func observe(_ target: String, at now: UInt64, measured: UInt64? = nil, held: Set<ShortcutRouter.Key> = []) {
-        guard !exhausted else { return }
+        guard !exhausted, !sessionEnded else { return }
         check(focused: true, at: now)
         if router.target != target { router.confirm(target, held: held) }
         proof = measured ?? now
         check(focused: true, at: now)
+        if router.ready { connectedOnce = true }
     }
 
     public mutating func check(focused: Bool, at now: UInt64) {
@@ -128,7 +162,7 @@ public struct Pilot: Sendable {
 public final class StatusProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var running = false
-    private var result: (UInt64, UInt64, Bool)?
+    private var result: (UInt64, UInt64, Pilot.Connection)?
     private var identity: (URL, String)?
     private var last: UInt64?
     private var epoch: UInt64 = 0
@@ -137,12 +171,12 @@ public final class StatusProbe: @unchecked Sendable {
     public func cancel() {
         lock.lock()
         defer { lock.unlock() }
+        // 失焦前的可用回报不能跨焦点复用。明确断开的回报仍能关闭旧轮。
         epoch &+= 1
-        result = nil
-        last = nil
+        if result?.2 != .disconnected { result = nil }
     }
 
-    public func poll(cli: URL, id: String) -> (valid: Bool, measured: UInt64)? {
+    public func poll(cli: URL, id: String) -> (connection: Pilot.Connection, measured: UInt64)? {
         lock.lock()
         defer { lock.unlock() }
         let now = Pilot.now
@@ -154,23 +188,27 @@ public final class StatusProbe: @unchecked Sendable {
         }
         let answer = result
         result = nil
-        if !running, last == nil || now - (last ?? now) >= 500 {
+        if !running, answer == nil, last == nil || now - (last ?? now) >= 500 {
             running = true
             last = now
             let requested = epoch
             DispatchQueue.global(qos: .userInitiated).async { [self] in
-                let valid = Self.query(cli, id: id)
+                let evidence = Self.query(cli, id: id)
                 lock.lock()
-                if epoch == requested { result = (requested, now, valid) }
+                if epoch == requested || (evidence == .disconnected && identity?.0 == cli && identity?.1 == id) {
+                    result = (requested, now, evidence)
+                }
                 running = false
                 lock.unlock()
             }
         }
-        guard let answer, answer.0 == epoch else { return nil }
-        return (answer.2 && now >= answer.1 && now - answer.1 <= 900, answer.1)
+        guard let answer, answer.0 == epoch || answer.2 == .disconnected else { return nil }
+        // 时限只约束放行。界面线程阻塞不得让已断开的配对复活。
+        if answer.2 == .connected && (now < answer.1 || now - answer.1 > 900) { return (.unknown, answer.1) }
+        return (answer.2, answer.1)
     }
 
-    private static func query(_ cli: URL, id: String) -> Bool {
+    private static func query(_ cli: URL, id: String) -> Pilot.Connection {
         let job = Process()
         job.executableURL = cli
         job.arguments = ["device", "status", "--json"]
@@ -185,10 +223,10 @@ public final class StatusProbe: @unchecked Sendable {
             }
             let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
             job.waitUntilExit()
-            return job.terminationStatus == 0 && Pilot.matches(data, target: id)
+            return job.terminationStatus == 0 ? Pilot.connection(data, target: id) : .unknown
         } catch {
             if job.isRunning { job.terminate() }
-            return false
+            return .unknown
         }
     }
 }

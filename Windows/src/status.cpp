@@ -37,40 +37,49 @@ std::optional<Profile> parseProfile(const std::string& json) try {
                    field(obj, L"executable"), obj.HasKey(L"focusClass") ? field(obj, L"focusClass") : ""};
 } catch (...) { return {}; }
 
-bool matches(const std::string& json, const std::string& id) try {
-    if (id.empty() || json.size() > 262144) return false;
+Connection connection(const std::string& json, const std::string& id) try {
+    if (id.empty() || json.size() > 262144) return Connection::unknown;
     auto obj = JsonObject::Parse(utf16(json));
     if ((obj.HasKey(L"success") && !obj.GetNamedBoolean(L"success")) ||
-        (obj.HasKey(L"code") && obj.GetNamedNumber(L"code") != 0)) return false;
+        (obj.HasKey(L"code") && obj.GetNamedNumber(L"code") != 0)) return Connection::unknown;
     auto rows = obj.GetNamedObject(L"data").GetNamedArray(L"connections");
-    if (rows.Size() != 1) return false;
+    if (rows.Size() == 0) return Connection::disconnected;
+    if (rows.Size() != 1) return Connection::unknown;
     auto row = rows.GetObjectAt(0);
-    return field(row, L"deviceId") == id && field(row, L"connectionState") == "connected";
-} catch (...) { return false; }
+    const auto device = field(row, L"deviceId");
+    const auto state = field(row, L"connectionState");
+    if (state == "connected") return device == id ? Connection::connected : Connection::disconnected;
+    if (state == "offline" || state == "disconnected" || state == "ended") return Connection::disconnected;
+    return Connection::unknown;
+} catch (...) { return Connection::unknown; }
+
+bool matches(const std::string& json, const std::string& id) {
+    return connection(json, id) == Connection::connected;
+}
 
 // 只接受托盘从安装目录确定的程序，命令行中没有外部参数。限定读取量和子进程寿命。
-bool query(const std::wstring& cli, const std::string& id) {
+Connection query(const std::wstring& cli, const std::string& id) {
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     handle reader, writer;
     if (!CreatePipe(reader.put(), writer.put(), &security, 0) ||
-        !SetHandleInformation(reader.get(), HANDLE_FLAG_INHERIT, 0)) return false;
+        !SetHandleInformation(reader.get(), HANDLE_FLAG_INHERIT, 0)) return Connection::unknown;
     auto raw = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (raw == INVALID_HANDLE_VALUE) return false;
+    if (raw == INVALID_HANDLE_VALUE) return Connection::unknown;
     handle nullDevice{raw};
     // 只让查询子进程继承标准流。
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-    if (!size) return false;
+    if (!size) return Connection::unknown;
     auto storage = std::make_unique<unsigned char[]>(size);
     STARTUPINFOEXW startup{};
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.get());
-    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size)) return false;
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size)) return Connection::unknown;
     std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, decltype(&DeleteProcThreadAttributeList)>
         attributes(startup.lpAttributeList, DeleteProcThreadAttributeList);
     HANDLE allowed[] = {writer.get(), nullDevice.get()};
     if (!UpdateProcThreadAttribute(attributes.get(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, allowed,
-                                   sizeof(allowed), nullptr, nullptr)) return false;
+                                   sizeof(allowed), nullptr, nullptr)) return Connection::unknown;
     auto& info = startup.StartupInfo;
     info.cb = sizeof(startup);
     info.dwFlags = STARTF_USESTDHANDLES;
@@ -81,7 +90,7 @@ bool query(const std::wstring& cli, const std::string& id) {
     std::string output;
     output.reserve(262144);
     if (!CreateProcessW(cli.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-                        nullptr, nullptr, &info, &child)) return false;
+                        nullptr, nullptr, &info, &child)) return Connection::unknown;
     handle process{child.hProcess}, thread{child.hThread};
     writer.close();
     const auto start = GetTickCount64();
@@ -99,28 +108,28 @@ bool query(const std::wstring& cli, const std::string& id) {
             output.append(buffer, count);
         } else if (done) {
             DWORD code = 0;
-            return GetExitCodeProcess(process.get(), &code) && !code && matches(output, id);
+            return GetExitCodeProcess(process.get(), &code) && !code ? connection(output, id) : Connection::unknown;
         } else {
             WaitForSingleObject(process.get(), 8);
         }
     }
     if (WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT && TerminateProcess(process.get(), 1))
         WaitForSingleObject(process.get(), 100);
-    return false;
+    return Connection::unknown;
 }
 
 uint64_t Status::now() { return GetTickCount64(); }
 
 void Status::cancel() {
     cancelled = true;
-    started.reset();
 }
 
 std::optional<Proof> Status::poll() {
     if (job.valid()) {
         if (job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return {};
-        bool valid = job.get();
-        if (!cancelled && started) return Proof{*started, valid};
+        auto evidence = job.get();
+        if (started && (!cancelled || evidence == Connection::disconnected))
+            return Proof{*started, evidence == Connection::connected, evidence == Connection::disconnected};
     }
     if (started && now() - *started < 500) return {};
     const auto path = uf_cli();

@@ -30,6 +30,7 @@ package enum ControllerText {
     package static let ready = "单击 Control 切换，组合键保持原去向"
     package static let lost = "远控窗口已失焦，已回本机"
     package static let untrusted = "无法确认远端，已回本机"
+    package static let disconnected = "连接已变，请在两端重新配对"
     package static let ended = "会话已结束，已回本机"
     package static let error = "转发异常，已回本机"
     package static let display = "画面来源"
@@ -75,6 +76,7 @@ package struct ControllerPanel: View {
     let trial: Bool
     let isolated: Bool
     let needsRestart: Bool
+    private let panelHeight: CGFloat
 
     package init(router: ShortcutRouter, device: String, display: String?, mapping: String?,
                  recheck: @escaping () -> String? = { nil }, sizeFactor: CGFloat = 1,
@@ -92,6 +94,7 @@ package struct ControllerPanel: View {
         self.trial = trial
         self.isolated = isolated
         self.needsRestart = needsRestart
+        panelHeight = router.platform == .windows ? 386 : 350
         self.actionHandler = actionHandler
     }
 
@@ -219,4 +222,20 @@ package struct ControllerPanel: View {
             ?? URL(fileURLWithPath: "Assets/AppIcon/I1-host.svg")
         return NSImage(contentsOf: file)
     }()
+}
+
+extension ControllerPanel {
+    /// 静态核对也要给底栏留出真实空间。Windows 实际托盘由 Win32 绘制。
+    package func withFooter(toggle: @escaping () -> Void, quit: @escaping () -> Void) -> some View {
+        let height = panelHeight
+        return VStack(spacing: 0) {
+            self.frame(width: 344, height: height)
+            Divider()
+            HStack {
+                if isolated { Button(trial ? TextKey.stop : TextKey.start, action: toggle) }
+                Spacer()
+                Button(TextKey.quit, action: quit)
+            }.buttonStyle(.plain).foregroundStyle(.primary).padding(.horizontal, 16).frame(height: 43)
+        }.frame(width: 344, height: height + 44).background(Color(nsColor: .controlBackgroundColor))
+    }
 }

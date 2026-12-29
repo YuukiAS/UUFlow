@@ -12,10 +12,12 @@ final class Monitor {
     private var tap: CFMachPort?
     private var window: AXUIElement?
     private var control: AXUIElement?
+    private var original: (pid: pid_t, window: AXUIElement, control: AXUIElement)?
     private var pid: pid_t?
     private var until: UInt64 = 0
     private var lastSent: UInt64?
-    private var disabled = false
+    private enum Failure { case listening, delivery }
+    private var failure: Failure?
     var pilot = Pilot(platform: .mac)
     var sample = false
     var onChange: () -> Void = {}
@@ -26,11 +28,13 @@ final class Monitor {
     }
 
     var isolated: Bool { profile == nil || pair == nil }
-    var needsRestart: Bool { !isolated && (disabled || pilot.exhausted || Pilot.now >= until) }
+    var needsRestart: Bool { !isolated && (failure != nil || pilot.sessionEnded || pilot.exhausted || Pilot.now >= until) }
     var message: String? {
         if sample { return T.preview }
         if isolated { return T.idle }
-        if disabled { return AXIsProcessTrusted() ? T.unavailable : T.denied }
+        if failure == .delivery { return T.error }
+        if failure == .listening { return AXIsProcessTrusted() ? T.unavailable : T.denied }
+        if pilot.sessionEnded { return T.disconnected }
         if needsRestart { return pilot.exhausted && lastSent != nil ? T.lastRequest : T.done }
         if pilot.router.ready, let sent = lastSent, Pilot.now - sent < 2000 { return T.receipt }
         return nil
@@ -59,7 +63,7 @@ final class Monitor {
               let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                            eventsOfInterest: mask, callback: Self.callback,
                                            userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            disabled = true
+            failure = .listening
             return
         }
         until = Pilot.now + 300_000
@@ -71,7 +75,7 @@ final class Monitor {
         refresh()
     }
 
-    @objc private func appChanged() { drop(.lostFocus) }
+    @objc private func appChanged() { if !needsRestart { drop(.lostFocus) } }
 
     private func drop(_ why: ShortcutRouter.Reason) {
         window = nil
@@ -108,6 +112,8 @@ final class Monitor {
               [kAXWindowRole, kAXGroupRole, kAXImageRole].contains(role),
               CFEqual(focus, current) || isChild(focus, of: current),
               control == nil || CFEqual(control!, focus) else { return nil }
+        if let original, original.pid == app.processIdentifier, CFEqual(original.window, current),
+           !CFEqual(original.control, focus) { return nil }
         control = focus
         return (app.processIdentifier, current)
     }
@@ -144,7 +150,7 @@ final class Monitor {
     func refresh() {
         guard let profile, let tap else { return }
         if needsRestart {
-            drop(disabled ? .failure : .ended)
+            drop(failure != nil ? .failure : .ended)
             let router = pilot.router
             guard pilot.canStopListening(at: Pilot.now, held: [48, 123, 124, 1].contains {
                 router.awaitingRelease(ShortcutRouter.macKey($0)) && CGEventSource.keyState(.hidSystemState, key: $0)
@@ -154,13 +160,30 @@ final class Monitor {
             return
         }
         guard CGEvent.tapIsEnabled(tap: tap), AXIsProcessTrusted() else { return tapFailed() }
-        guard let (owner, current) = focused() else { return drop(.lostFocus) }
-        if let window, owner != pid || !CFEqual(current, window) { drop(.lostFocus) }
+        // 只在轮询中检查原窗口存活。暂时切到别的应用时仍接收断连证据，切回必须重新实读。
+        if let original {
+            var role: CFTypeRef?
+            if AXUIElementCopyAttributeValue(original.window, kAXRoleAttribute as CFString, &role) == .invalidUIElement ||
+                AXUIElementCopyAttributeValue(original.control, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
+                return disconnected()
+            }
+        }
+        guard let (owner, current) = focused() else {
+            drop(.lostFocus)
+            if pilot.connectedOnce, status.poll(cli: cli, id: profile.deviceId)?.connection == .disconnected {
+                disconnected()
+            }
+            return
+        }
+        if let original, original.pid != owner || !CFEqual(original.window, current) { return disconnected() }
+        if let window, owner != pid || !CFEqual(current, window) { return drop(.lostFocus) }
+        if window == nil { status.cancel() }
         window = current
         pid = owner
         pilot.check(focused: true, at: Pilot.now)
         guard let result = status.poll(cli: cli, id: profile.deviceId) else { return }
-        guard result.valid, sameWindow() else { return drop(.untrusted) }
+        if result.connection == .disconnected { return disconnected() }
+        guard result.connection == .connected, sameWindow() else { return drop(.untrusted) }
         var held = Set<ShortcutRouter.Key>()
         if !pilot.router.ready {
             for k in UInt16(0)...127 where k != 57 && CGEventSource.keyState(.combinedSessionState, key: k) {
@@ -168,16 +191,23 @@ final class Monitor {
             }
         }
         pilot.observe(profile.label, at: Pilot.now, measured: result.measured, held: held)
+        if pilot.router.ready, original == nil, let control { original = (owner, current, control) }
+    }
+
+    private func disconnected() {
+        pilot.reject(.disconnected)
+        drop(pilot.sessionEnded ? .ended : .untrusted)
     }
 
     // 投递失败后依旧需要接住本次 Tab 的重复和松开，下一拍由 refresh 决定何时撤销监听。
     private func stopSending() {
         drop(.failure)
-        disabled = true
+        failure = .delivery
     }
 
     private func tapFailed() {
-        stopSending()
+        drop(.failure)
+        failure = .listening
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
     }

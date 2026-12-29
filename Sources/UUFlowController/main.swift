@@ -119,24 +119,14 @@ final class Tray: NSObject, NSApplicationDelegate {
         last = key
         item?.button?.title = monitor.sample ? T.trial : (router.destination == .local ? T.local : T.remote)
         let sample = monitor.sample
-        panel.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            ControllerPanel(router: router, device: self.monitor.isolated ? T.macDevice : (Host.current().localizedName ?? T.local),
-                            display: nil, mapping: nil, reasonText: text, trial: sample, isolated: monitor.isolated,
-                            needsRestart: monitor.needsRestart,
-                            actionHandler: { [weak self] in
-                                guard let self, self.panel.isVisible else { return }
-                                self.monitor.action(router)
-                            })
-                .frame(width: 344, height: 350)
-            Divider()
-            HStack {
-                if monitor.isolated {
-                    Button(sample ? T.stop : T.start) { [weak self] in self?.monitor.toggleSample() }
-                }
-                Spacer()
-                Button(T.quit) { NSApp.terminate(nil) }
-            }.buttonStyle(.plain).foregroundStyle(.primary).padding(.horizontal, 16).frame(height: 43)
-        }.frame(width: 344, height: 394).background(Color(nsColor: .controlBackgroundColor)))
+        let view = ControllerPanel(router: router, device: monitor.isolated ? T.macDevice : (Host.current().localizedName ?? T.local),
+                                   display: nil, mapping: nil, reasonText: text, trial: sample, isolated: monitor.isolated,
+                                   needsRestart: monitor.needsRestart, actionHandler: { [weak self] in
+                                       guard let self, self.panel.isVisible else { return }
+                                       self.monitor.action(router)
+                                   })
+        panel.contentView = NSHostingView(rootView: view.withFooter(
+            toggle: { [weak self] in self?.monitor.toggleSample() }, quit: { NSApp.terminate(nil) }))
     }
 
     func exercise(_ directory: URL) throws {
@@ -169,7 +159,8 @@ let app = NSApplication.shared
 let args = CommandLine.arguments
 if args.count == 3, args[1] == "--self-test" {
     app.setActivationPolicy(.prohibited)
-    try Tray(mode: .standard).exercise(URL(fileURLWithPath: args[2]))
+    let item = Tray(mode: .standard)
+    try item.exercise(URL(fileURLWithPath: args[2]))
     exit(0)
 }
 let mode: Tray.Mode

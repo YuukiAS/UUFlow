@@ -32,8 +32,21 @@ public:
     std::optional<Proof> poll() override { auto proof = next; next.reset(); return proof; }
 };
 
-int main() try {
+int main(int argc, char** argv) try {
     Fake probe;
+    if (argc == 2 && std::string_view(argv[1]) == "--host-frame") {
+        Controller sender(probe, "1234", "sample");
+        probe.next = Proof{tick, true};
+        sender.process(UF_REFRESH);
+        sender.process(UF_KEY, 162, 1);
+        sender.process(UF_KEY, 162, 0);
+        check(sender.process(UF_KEY, 20, 1) && sender.process(UF_KEY, 20, 0), "caps not claimed");
+        check(sends == 1 && frame == encode("1234", 0, Action::switchInputSource), "wrong outbound");
+        for (auto code : frame) std::cout << code << ' ';
+        std::cout << '\n';
+        return std::cout ? 0 : 1;
+    }
+    check(argc == 1, "invalid arguments");
     Controller demo(probe);
     demo.process(UF_REFRESH);
     check(!ready && !remote && !sample, "isolation");

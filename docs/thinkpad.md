@@ -67,4 +67,18 @@ if ($LASTEXITCODE -ne 0) { throw "Pointer check exit $LASTEXITCODE" }
 
 仅构建机需要 Git、CMake 3.21 以上版本、Visual Studio 2022 的 MSVC x64 组件和 Windows SDK。同步任务分支 `codex/uuflow-g1-g5-20261220`，在指定提交的独立干净工作树中阅读仓库约定和[控制端说明](controller.md)。在构建机的 PowerShell 中单独设置 `$expected` 为该提交的完整 40 位编号，然后运行 `./scripts/controller/windows.ps1 -ExpectedCommit $expected`。保留脚本输出的独立目录和诊断记录。无需更改系统执行策略。
 
-脚本运行路由、托盘回调、身份检查、指针状态和隐藏窗口测试，核对 x64 架构、静态运行库及导入表。解压后只用系统路径再测一次。压缩包含程序、图标、项目许可证和 C++/WinRT 许可声明。旧 Swift 脚本 `windows-swift.ps1` 保留作迁移核对。
+脚本运行路由、托盘回调、身份检查、指针、[触控板](touchpad.md)、隐藏窗口和入站进程测试，核对 x64 架构、静态运行库及导入表。解压后只用系统路径再测一次。压缩包含程序、图标、项目许可证和 C++/WinRT 许可声明。旧 Swift 脚本 `windows-swift.ps1` 保留作迁移核对。
+
+## Windows 被控端隔离试验
+
+构建目录中的 `UUFlowHost.exe` 独立于托盘，不随主包启动。它只接受 `--isolated`，用匿名管道接收样例帧。运行构建脚本时，`host_pipe` 让另一个进程经过控制端的按键逻辑发出一帧。接收端把样例输入源从 A 切到 B，关闭管道后回到 A。两进程使用固定的测试会话。该入口没有实际键盘、输入法、显示器和窗口操作权限。
+
+如需复查，进入构建脚本输出的 `obj\Release`，在 cmd 中执行以下命令。
+
+```bat
+callbacks.exe --host-frame | UUFlowHost.exe --isolated
+```
+
+结果应为 `slot=1 input=B` 和 `restored=A applied=1`。残帧、重复帧和错序帧不会执行。写端悬挂时，接收进程从启动起等待最多 1.5 秒，归还样例并退出。测试不会改动系统状态，无需卸载。CI 另用临时 Python 虚拟环境运行 `scripts/controller/host.py`，核对两帧、损坏输入、断管和超时。
+
+Legion 与 CUHK Workstation 均需分别确认真实入站会话和独占操控权，才可接入真实显示、工作区与输入源。配对顺序只校验轮次。普通窗口标题和注入标志都不能证明是谁在控制。Legion 控制 Mac 时原来的旁路规则保持不变。

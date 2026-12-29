@@ -7,6 +7,7 @@ on:
       - 'Sources/WindowsTray/**'
       - 'Tests/ControllerContract/**'
       - 'scripts/controller/windows.ps1'
+      - 'scripts/controller/host.py'
       - 'Assets/AppIcon/Controller.ico'
       - 'LICENSE'
       - '.github/workflows/windows.yml'
@@ -35,5 +36,7 @@ jobs:
           path: |
             ${{ steps.build.outputs.folder }}/diagnostics.txt
             ${{ steps.build.outputs.folder }}/UUFlowPointer.exe
+            ${{ steps.build.outputs.folder }}/UUFlowTouchpad.exe
+            ${{ steps.build.outputs.folder }}/UUFlowHost.exe
             ${{ steps.build.outputs.folder }}/*.sha256
           if-no-files-found: error

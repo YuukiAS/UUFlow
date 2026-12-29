@@ -33,12 +33,12 @@ try {
     Invoke-Checked 'ctest' @('--test-dir',$tree,'-C','Release','--no-tests=error','--output-on-failure','-V') |
         Tee-Object -Variable transcript
     $summary = $transcript -join [Environment]::NewLine
-    foreach ($test in @('contract','callbacks','identity','panel','pointer_state','touchpad_state')) {
+    foreach ($test in @('contract','callbacks','identity','panel','pointer_state','touchpad_state','inbound','host_pipe')) {
         if ($summary -notmatch ("Test #\d+: " + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
         Write-Result "$test=PASS"
     }
     foreach ($line in $transcript) {
-        if ($line -match '^\d+: (\d+ (routes|frames|pointer checks|touchpad checks) passed)$') { Write-Result $Matches[1] }
+        if ($line -match '^\d+: (\d+ (routes|frames|pointer checks|touchpad checks|host checks) passed)$') { Write-Result $Matches[1] }
     }
     $stage = 'imports'
     $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -65,7 +65,7 @@ try {
         Write-Result ($prefix + "dependents=" + ($direct -join ','))
         Write-Output ($prefix + "imports=" + ($libraries -join ','))
         if (!$direct.Count -or !$libraries.Count -or (Compare-Object $direct $libraries)) { throw 'Import lists disagree' }
-        if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
+        if ($libraries -notcontains 'kernel32.dll' -or ($prefix -ne 'host.' -and $libraries -notcontains 'user32.dll')) { throw 'Incomplete import report' }
         foreach ($dll in $libraries) {
             Write-Result ($prefix + "import=$dll")
             if ($prefix -eq 'touchpad.' -and $dll -eq 'hid.dll') { continue }
@@ -75,6 +75,15 @@ try {
         }
     }
     Test-Binary $exe ''
+    $stage = 'host'
+    $receiver = Join-Path $bin 'UUFlowHost.exe'
+    Test-Binary $receiver 'host.'
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $environment = Join-Path $root 'test-env'
+        Invoke-Checked 'python' @('-m','venv','--without-pip',$environment)
+        Invoke-Checked (Join-Path $environment 'Scripts\python.exe') @('-IB','scripts/controller/host.py',$bin)
+        Write-Result 'host.extended=PASS'
+    }
     $stage = 'pointer'
     $probe = Join-Path $bin 'UUFlowPointer.exe'
     Test-Binary $probe 'pointer.'
@@ -141,6 +150,10 @@ try {
     Copy-Item -LiteralPath $touchpad -Destination $root
     [System.IO.File]::WriteAllText((Join-Path $root 'UUFlowTouchpad.exe.sha256'), "$padHash  UUFlowTouchpad.exe" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
     Write-Result "touchpad.sha256=$padHash"
+    $receiverHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $receiver).Hash.ToLowerInvariant()
+    Copy-Item -LiteralPath $receiver -Destination $root
+    [System.IO.File]::WriteAllText((Join-Path $root 'UUFlowHost.exe.sha256'), "$receiverHash  UUFlowHost.exe" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
+    Write-Result "host.sha256=$receiverHash"
     Write-Output $zip
 } catch {
     Write-Result "failed=$stage"

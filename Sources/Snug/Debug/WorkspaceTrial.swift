@@ -8,6 +8,12 @@ enum WorkspaceTrial {
     static func check() -> Bool {
         NSApplication.shared.setActivationPolicy(.prohibited)
         NSApplication.shared.finishLaunching()
+        guard LibraryView.otherDisplayLabel("") == "在其他屏幕",
+              LibraryView.otherDisplayLabel(" \n　") == "在其他屏幕",
+              LibraryView.otherDisplayLabel("书房") == "在「书房」" else {
+            print("library: missing or incorrect display label")
+            return false
+        }
         let doc = WindowInfo(key: WindowKey(pid: 1, id: 1), app: "文稿", bundleID: "test.doc", title: "草稿")
         let note = WindowInfo(key: WindowKey(pid: 1, id: 2), app: "文稿", bundleID: "test.doc", title: "草稿")
         let shell = WindowInfo(key: WindowKey(pid: 2, id: 3), app: "终端", bundleID: "test.term", title: "日志")

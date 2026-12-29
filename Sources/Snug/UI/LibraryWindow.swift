@@ -256,8 +256,14 @@ struct LibraryView: View {
         if window.minimized { return "已最小化" }
         if hiddenFullScreen { return "在这块屏　全屏" }
         guard case .shown(let display) = spot else { return "不在当前桌面" }
-        if let name = state.screenID(on: display).flatMap({ state.screen($0)?.name }) { return "在「\(name)」" }
-        return CGDisplayIsBuiltin(display) != 0 ? "在内建屏" : "在「\(Screens.name(of: display))」"
+        if let name = state.screenID(on: display).flatMap({ state.screen($0)?.name }) { return Self.otherDisplayLabel(name) }
+        return CGDisplayIsBuiltin(display) != 0 ? "在内建屏" : Self.otherDisplayLabel(Screens.name(of: display))
+    }
+
+    static func otherDisplayLabel(_ name: String) -> String {
+        // 系统可能只返回空白。仅替换位置标签，不能拿占位文字匹配屏幕。
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "在其他屏幕" }
+        return "在「\(name)」"
     }
 
     @ViewBuilder private var all: some View {

@@ -34,5 +34,6 @@ jobs:
           name: Windows-evidence
           path: |
             ${{ steps.build.outputs.folder }}/diagnostics.txt
+            ${{ steps.build.outputs.folder }}/UUFlowPointer.exe
             ${{ steps.build.outputs.folder }}/*.sha256
           if-no-files-found: error

@@ -37,8 +37,34 @@ $tray.Id
 
 记录提交号、压缩包校验值、Windows 版本、已有工具链情况、自测退出码、托盘是否可见及实际操作结果。失败时附第一条脱敏错误和复现步骤。日志留在本机，不上传设备名、窗口标题、按键或账号。普通试用不启用转发、不挂钩、不安装服务。真实联调另行确认。
 
+## 双屏指针诊断
+
+**仅在获准的 Windows 复测中使用**。执行人员从同一次成功构建的 Windows-evidence 取出 UUFlowPointer.exe，确认提交号后，用下面的命令核对校验值并启动。日常压缩包不含此工具，托盘不会启动它。
+
+~~~powershell
+& {
+$ErrorActionPreference = 'Stop'
+$expected = '填入完整提交号'
+$report = Get-Content -LiteralPath diagnostics.txt
+if ($expected -notmatch '^[0-9a-f]{40}$' -or
+    $report -notcontains "candidate=$expected" -or
+    $report -notcontains 'pointer_state=PASS' -or
+    $report -notcontains 'unpacked=PASS hooks=off live=untested') { throw 'Wrong build' }
+$tool = 'UUFlowPointer.exe'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash
+if ((Get-Content "$tool.sha256" -Raw).Trim() -ne "$hash  $tool" -or
+    $report -notcontains "pointer.sha256=$hash") { throw 'Wrong diagnostic' }
+& .\UUFlowPointer.exe
+if ($LASTEXITCODE -ne 0) { throw "Pointer check exit $LASTEXITCODE" }
+}
+~~~
+
+**看到表头后**，在 20 秒内把指针从虚拟屏 1 移到屏 2，再移回来。若指针消失，用 Windows 的 Alt+Tab 切出。工具每 100 毫秒检查一次，仅在状态变化时输出相对时间、匿名窗口代号和状态。不记录标题、坐标、按键或输入内容。
+
+**判断结果时**，front 和 hover 分别表示前台窗口和指针下的窗口。字母仅区分 UU 安装目录下程序的根窗口，不能当作远端屏号。observed 包含仅悬停的情况。capture 只检查前台线程中属于该窗口的鼠标捕获。cursor 的 V、H、S 分别表示 Windows 光标可见、隐藏、被系统抑制，问号表示未知。clipped 表示指针活动范围是否受限。这些信息无法单独证明远端画面或远端光标是否正常。
+
 ## 复现构建
 
 仅构建机需要 Git、CMake 3.21 以上版本、Visual Studio 2022 的 MSVC x64 组件和 Windows SDK。同步任务分支 `codex/uuflow-g1-g5-20261220`，在指定提交的独立干净工作树中阅读仓库约定和[控制端说明](controller.md)。在构建机的 PowerShell 中单独设置 `$expected` 为该提交的完整 40 位编号，然后运行 `./scripts/controller/windows.ps1 -ExpectedCommit $expected`。保留脚本输出的独立目录和诊断记录。无需更改系统执行策略。
 
-脚本运行路由、托盘回调、身份检查和隐藏窗口测试，核对 x64 架构、静态运行库及导入表。解压后只用系统路径再测一次。压缩包含程序、图标、项目许可证和 C++/WinRT 许可声明。旧 Swift 脚本 `windows-swift.ps1` 保留作迁移核对。
+脚本运行路由、托盘回调、身份检查、指针状态和隐藏窗口测试，核对 x64 架构、静态运行库及导入表。解压后只用系统路径再测一次。压缩包含程序、图标、项目许可证和 C++/WinRT 许可声明。旧 Swift 脚本 `windows-swift.ps1` 保留作迁移核对。

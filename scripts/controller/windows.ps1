@@ -33,12 +33,12 @@ try {
     Invoke-Checked 'ctest' @('--test-dir',$tree,'-C','Release','--no-tests=error','--output-on-failure','-V') |
         Tee-Object -Variable transcript
     $summary = $transcript -join [Environment]::NewLine
-    foreach ($test in @('contract','callbacks','identity','panel')) {
+    foreach ($test in @('contract','callbacks','identity','panel','pointer_state')) {
         if ($summary -notmatch ("Test #\d+: " + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
         Write-Result "$test=PASS"
     }
     foreach ($line in $transcript) {
-        if ($line -match '^\d+: (\d+ (routes|frames) passed)$') { Write-Result $Matches[1] }
+        if ($line -match '^\d+: (\d+ (routes|frames|pointer checks) passed)$') { Write-Result $Matches[1] }
     }
     $stage = 'imports'
     $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -49,28 +49,40 @@ try {
     $bin = Join-Path $tree 'Release'
     Copy-Item -LiteralPath "$bin\UUFlow.exe","$bin\Controller.ico",'LICENSE','Windows/THIRD-PARTY.txt' -Destination $app
     $exe = Join-Path $app 'UUFlow.exe'
-    $headers = Invoke-Checked $dump @('/nologo','/headers',$exe)
-    if (!($headers -match '^\s*8664\s+machine\s+\(x64\)')) { throw 'Wrong architecture' }
-    Write-Result 'architecture=x64 runtime=MT license=MIT'
-    $imports = Invoke-Checked $dump @('/nologo','/imports',$exe)
-    $libraries = @($imports | ForEach-Object {
-        if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
-    } | Sort-Object -Unique)
-    $dependents = Invoke-Checked $dump @('/nologo','/dependents',$exe)
-    $direct = @($dependents | ForEach-Object {
-        if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
-    } | Sort-Object -Unique)
-    Write-Result ("imports=" + ($libraries -join ','))
-    Write-Result ("dependents=" + ($direct -join ','))
-    Write-Output ("imports=" + ($libraries -join ','))
-    if (!$direct.Count -or !$libraries.Count -or (Compare-Object $direct $libraries)) { throw 'Import lists disagree' }
-    if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
-    foreach ($dll in $libraries) {
-        Write-Result "import=$dll"
-        if ($dll -notmatch '^(kernel32|user32|gdi32|shell32|advapi32|dwmapi|ole32|oleaut32|combase|rpcrt4|bcrypt|ntdll|shcore|api-ms-win-(core|security|eventing|shcore)-[a-z0-9-]+)\.dll$') {
-            throw "Unexpected import $dll"
+    function Test-Binary([string]$exe, [string]$prefix) {
+        $headers = Invoke-Checked $dump @('/nologo','/headers',$exe)
+        if (!($headers -match '^\s*8664\s+machine\s+\(x64\)')) { throw 'Wrong architecture' }
+        Write-Result ($prefix + "architecture=x64 runtime=MT license=MIT")
+        $imports = Invoke-Checked $dump @('/nologo','/imports',$exe)
+        $libraries = @($imports | ForEach-Object {
+            if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
+        } | Sort-Object -Unique)
+        $dependents = Invoke-Checked $dump @('/nologo','/dependents',$exe)
+        $direct = @($dependents | ForEach-Object {
+            if ($_ -match '^\s*(\S+\.dll)\s*$') { $Matches[1] }
+        } | Sort-Object -Unique)
+        Write-Result ($prefix + "imports=" + ($libraries -join ','))
+        Write-Result ($prefix + "dependents=" + ($direct -join ','))
+        Write-Output ($prefix + "imports=" + ($libraries -join ','))
+        if (!$direct.Count -or !$libraries.Count -or (Compare-Object $direct $libraries)) { throw 'Import lists disagree' }
+        if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
+        foreach ($dll in $libraries) {
+            Write-Result ($prefix + "import=$dll")
+            if ($dll -notmatch '^(kernel32|user32|gdi32|shell32|advapi32|dwmapi|ole32|oleaut32|combase|rpcrt4|bcrypt|ntdll|shcore|api-ms-win-(core|security|eventing|shcore)-[a-z0-9-]+)\.dll$') {
+                throw "Unexpected import $dll"
+            }
         }
     }
+    Test-Binary $exe ''
+    $stage = 'pointer'
+    $probe = Join-Path $bin 'UUFlowPointer.exe'
+    Test-Binary $probe 'pointer.'
+    # 非法参数只测装载及拒绝路径，构建机不采样。
+    $probeCheck = [System.Diagnostics.Process]::Start($probe, '--invalid')
+    try {
+        if (!$probeCheck.WaitForExit(5000)) { $probeCheck.Kill(); throw 'Pointer check timeout' }
+        if ($probeCheck.ExitCode -ne 2) { throw 'Pointer argument check failed' }
+    } finally { $probeCheck.Dispose() }
     $stage = 'package'
     $zip = Join-Path $root 'UUFlow-win-x64.zip'
     Compress-Archive -LiteralPath $app -DestinationPath $zip
@@ -112,6 +124,10 @@ try {
     [System.IO.File]::WriteAllText("$zip.sha256", "$digest  UUFlow-win-x64.zip" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
     Write-Result "sha256=$digest"
     Write-Result 'unpacked=PASS hooks=off live=untested'
+    $probeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $probe).Hash.ToLowerInvariant()
+    Copy-Item -LiteralPath $probe -Destination $root
+    [System.IO.File]::WriteAllText((Join-Path $root 'UUFlowPointer.exe.sha256'), "$probeHash  UUFlowPointer.exe" + [Environment]::NewLine, [System.Text.Encoding]::ASCII)
+    Write-Result "pointer.sha256=$probeHash"
     Write-Output $zip
 } catch {
     Write-Result "failed=$stage"

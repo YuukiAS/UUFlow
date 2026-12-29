@@ -233,7 +233,8 @@ final class AppController: Sendable {
         let observations = remotes.map { RemoteReading(remote: $0.identity, observation: $0.sample(wallClock: wallClock)) }
         let transitions = session.update(observations, now: self.now, touchInterruptionAge: desks.touchInterruptionAge)
         let reading = session.tracked?.observation
-        inputBlocked = reading?.inputSuspended == true
+        // 丢弃旧快照时保持已有暂停。只有下一份有效观测才能解锁。
+        inputBlocked = reading?.inputSuspended ?? (inputBlocked || !session.isConnected)
         if reading != nil { lastKeyboardSample = wallClock }
         if reading?.streamedDisplay != state.streamedDisplay || inputBlocked { screenshots.dismiss() }
         handle(transitions)

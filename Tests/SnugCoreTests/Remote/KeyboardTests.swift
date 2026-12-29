@@ -253,6 +253,29 @@ struct KeyboardTests {
         #expect(k.unknown)
     }
 
+    @Test func delayedReadCannotResumeSelection() {
+        var k = SessionKeyboard()
+        var session = RemoteSession()
+        let generation = UUID()
+        func tick(_ t: Double, _ value: RemoteObservation, started: Double) {
+            var sample = value
+            sample.inputGeneration = generation
+            sample.controllerReadStart = started
+            let changes = session.update([reading(sample)], now: Date(timeIntervalSince1970: t), uptime: t)
+            k.update(session, changes: changes, bindings: rules)
+        }
+        tick(0, present("A"), started: 0)
+        #expect(k.mode == .windows)
+        tick(2, absent, started: 2)
+        #expect(!k.active)
+        tick(2.5, present("A"), started: 1.9)
+        #expect(session.inEpisode && !session.isConnected && session.tracked == nil)
+        k.select(.windows)
+        #expect(!k.active && k.mode == .off && k.selection == nil)
+        tick(3, present("B"), started: 3)
+        #expect(k.active && k.mode == .mac)
+    }
+
     @Test func processRestartLockAndWakeNeedFreshOwnership() {
         var k = SessionKeyboard()
         var session = RemoteSession()

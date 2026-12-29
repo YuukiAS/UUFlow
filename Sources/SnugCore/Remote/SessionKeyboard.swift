@@ -36,6 +36,11 @@ public struct SessionKeyboard: Equatable, Sendable {
     public mutating func update(_ session: RemoteSession, changes: [SessionTransition], bindings: [ControllerBinding]) {
         if changes.contains(.ended) { self = SessionKeyboard() }
         let reading = session.tracked?.observation
+        // 跨断连边界的迟报会被整份丢弃。屏幕还在等重连，不代表键盘可以重新选档。
+        if reading == nil, session.inEpisode, !session.isConnected || !active {
+            suspend()
+            return
+        }
         if reading?.inputSuspended == true || (reading?.inputGeneration != nil && !session.isConnected) {
             suspend()
             return

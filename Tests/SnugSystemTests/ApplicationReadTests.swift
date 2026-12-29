@@ -4,6 +4,24 @@ import SnugCore
 @testable import SnugSystem
 
 struct ApplicationReadTests {
+    @MainActor @Test func partialBatchRevokesBeforeNextRead() async {
+        let apps = (1...3).map { RunningApp(pid: Int32($0), app: AppInfo(bundleID: "test.\($0)", name: "A", path: nil), windows: []) }
+        var missing = [String]()
+        let rows = await WindowService.collect(apps, read: { app in
+            if app.pid == 1 { return nil }
+            if app.pid == 2 {
+                #expect(missing == ["test.1"])
+                var item = app
+                item.complete = false
+                return item
+            }
+            #expect(missing == ["test.1", "test.2"])
+            return app
+        }, unavailable: { missing.append($0.bundleID) })
+        #expect(rows.map(\.pid) == [2, 3])
+        #expect(missing == ["test.1", "test.2"])
+    }
+
     @Test func unreadableMetadata() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let url = root.appendingPathComponent("Test.app")

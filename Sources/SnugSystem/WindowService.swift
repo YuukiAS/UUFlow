@@ -371,16 +371,25 @@ public final class WindowService: WindowControl {
         }
     }
 
-    public func withWindows(_ apps: [RunningApp]) async -> [RunningApp] {
+    public func withWindows(_ apps: [RunningApp], unavailable: @MainActor @Sendable (AppInfo) -> Void = { _ in }) async -> [RunningApp] {
         let running = Set(apps.map(\.pid))
         remote.withLock { $0 = $0.filter { running.contains($0.key) } }
+        let filled = await Self.collect(apps, read: { await self.readWindows($0) }, unavailable: unavailable)
+        return AppList.ordered(filled, frontToBack: Self.frontToBack())
+    }
+
+    @MainActor static func collect(_ apps: [RunningApp], read: (RunningApp) async -> RunningApp?,
+                                   unavailable: @MainActor (AppInfo) -> Void) async -> [RunningApp] {
         // 一次只占用一个应用的辅助功能队列，用户刚点的窗口不用等整批扫描。
         var filled: [RunningApp] = []
         for app in apps {
             if Task.isCancelled { return [] }
-            if let item = await readWindows(app) { filled.append(item) }
+            let item = await read(app)
+            if Task.isCancelled { return [] }
+            if item?.complete != true { unavailable(app.app) }
+            if let item { filled.append(item) }
         }
-        return AppList.ordered(filled, frontToBack: Self.frontToBack())
+        return filled
     }
 
     // MARK: 内部

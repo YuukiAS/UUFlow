@@ -186,7 +186,10 @@ final class AppCatalog {
                         try? await Task.sleep(for: .seconds(Self.refreshInterval))
                         continue
                     }
-                    let fresh = await windows.withWindows(tasks)
+                    let fresh = await windows.withWindows(tasks) { [weak self] app in
+                        guard let self, !Task.isCancelled, forgotten == before else { return }
+                        progress.failedReading(app)
+                    }
                     guard !Task.isCancelled else { return }
                     // 紧跟着列表读，两边对得上；重启轮前面预读过一遍，这里补上列表扫描期间的变化
                     if locating {

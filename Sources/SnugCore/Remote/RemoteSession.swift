@@ -30,6 +30,8 @@ public struct RemoteSession: Sendable {
     public private(set) var owner: RemoteIdentity?
     /// 连接判定这一拍跟的是哪份观测：归属方的；还没有归属时是第一家报在场的，都不在场是第一家的
     public private(set) var tracked: RemoteReading?
+    /// AX 识别跨过断点时，当拍另采的屏号仍可否决错误目标，不能据此恢复连接。
+    public private(set) var unconfirmedDisplay: DisplayID?
     /// 这次远程里已经记过「另有一家报在场」的
     private var noticed: Set<String> = []
     private var readBarrier: TimeInterval?
@@ -57,12 +59,14 @@ public struct RemoteSession: Sendable {
             readBarrier = uptime
         }
         // 后台 AX 读取可能跨过遮挡、主动结束或超时。丢弃这份旧快照，等待下一拍实读。
+        let sampled = owner.flatMap { owner in readings.first { $0.remote == owner } }
         let readings = readings.filter { reading in
             guard let start = reading.observation.controllerReadStart else { return true }
             return start <= uptime && start >= (readBarrier ?? 0)
         }
         let mine = owner.flatMap { owner in readings.first { $0.remote == owner } }
         tracked = tracker.isConnected ? mine : readings.first { $0.observation.present } ?? mine ?? readings.first
+        unconfirmedDisplay = tracked == nil ? sampled?.observation.streamedDisplay : nil
         if let tracked {
             out += feed(tracked, now: now, touchInterruptionAge: touchInterruptionAge)
         }
@@ -100,6 +104,7 @@ public struct RemoteSession: Sendable {
 
     private mutating func clearOwner() {
         owner = nil
+        unconfirmedDisplay = nil
         noticed = []
     }
 

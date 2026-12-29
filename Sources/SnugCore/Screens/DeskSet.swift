@@ -27,9 +27,10 @@ public final class DeskSet {
         public fileprivate(set) var retiring: Set<ScreenID> = []
         /// 暂时读不到屏号时，不能把已知的异屏状态改成可操作。
         public fileprivate(set) var reportedStream: DisplayID?
+        fileprivate var needsStreamConfirmation = false
 
         public func matchesStream(_ surface: DisplayID?) -> Bool {
-            reportedStream == nil || reportedStream == surface
+            !needsStreamConfirmation && (reportedStream == nil || reportedStream == surface)
         }
 
         public init() {}
@@ -440,6 +441,7 @@ public final class DeskSet {
         workspace = nil
         suspended = nil
         state.reportedStream = nil
+        state.needsStreamConfirmation = false
         state.suspended = false
     }
 
@@ -480,7 +482,8 @@ public final class DeskSet {
 
     /// computerConfig 仅在连接和权限都有效时传入。旧绑定只用来否决保留，不能触发任何新操作。
     public func setSessionWishes(_ incoming: [ScreenWish], owner: String?, controllers: [String],
-                                 streamedDisplay: DisplayID? = nil, computerConfig: AppConfig? = nil) {
+                                 streamedDisplay: DisplayID? = nil, unconfirmedDisplay: DisplayID? = nil,
+                                 computerConfig: AppConfig? = nil) {
         if let pendingAction, pendingAction.display != streamedDisplay { clearAction() }
         if controllers.isEmpty, incoming.isEmpty, holdComputer(owner: owner, config: computerConfig) { return }
         if let owner, controllers.count == 1, let name = controllers.first, computerConfig != nil,
@@ -507,11 +510,16 @@ public final class DeskSet {
         resetComputer()
         guard controllers.count == 1, let owner, let name = controllers.first else {
             state.suspended = workspace != nil
+            // 控制端名称和推流屏号来自独立采样。空读不能覆盖刚收到或之前已知的异屏证据。
+            if let workspace, let display = streamedDisplay ?? unconfirmedDisplay,
+               display != desks[workspace.id]?.state.surface {
+                // 旧号可能在撤屏后被重用。未确认的屏号不能写成下一块屏的归属。
+                state.needsStreamConfirmation = true
+            }
             if !state.clearing, let workspace, suspended?.confirmed != false, let desk = desks[workspace.id], !desk.invalidated {
                 workspaceGeneration += 1
                 forgetSession()
                 desk.cancelAutomaticSelection()
-                if suspended == nil { state.reportedStream = nil }
                 suspended = Suspension(since: timeline.now, snapshot: suspended?.snapshot ?? desk.snapshot)
                 onWorkspaceChange?()
             }
@@ -536,6 +544,7 @@ public final class DeskSet {
                 desk.stage(nil)
             }
             state.reportedStream = streamedDisplay
+            state.needsStreamConfirmation = false
         }
         state.suspended = suspended != nil
         let first = workspace != identity || desks[identity.id] == nil

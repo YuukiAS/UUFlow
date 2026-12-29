@@ -364,6 +364,7 @@ final class AppController: Sendable {
         } else {
             desks.setSessionWishes(wishes, owner: session.owner?.logName, controllers: controllers,
                                    streamedDisplay: session.tracked?.observation.streamedDisplay,
+                                   unconfirmedDisplay: session.unconfirmedDisplay,
                                    computerConfig: session.isConnected && state.accessibilityTrusted ? store.config : nil)
         }
     }

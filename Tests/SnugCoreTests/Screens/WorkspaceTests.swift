@@ -8,6 +8,55 @@ import Testing
 struct WorkspaceTests {
     let service = WindowInfo(key: WindowKey(pid: 10, id: 17), app: "Ghostty", bundleID: ghostty.bundleID, title: "Service")
 
+    @Test func recycledScreenDoesNotGrantResume() async throws {
+        let rig = try Rig()
+        func send(_ names: [String], known: DisplayID? = nil, stale: DisplayID? = nil) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names,
+                                     streamedDisplay: known, unconfirmedDisplay: stale)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(finder)
+        let first = try #require(rig.set.state.desks[.phone]?.display)
+        await send([], known: 99999)
+        await send([], stale: first)
+        rig.displays.nextID = first - 1
+        await send(["A"])
+        #expect(rig.set.state.desks[.phone]?.display == first)
+        #expect(rig.set.state.suspended)
+        await send(["A"], known: first)
+        #expect(!rig.set.state.suspended)
+    }
+
+    @Test func staleNameStillCarriesWrongStream() async throws {
+        let rig = try Rig()
+        var session = RemoteSession()
+        func send(_ time: Double, read: Double, fresh: Bool = true, display: DisplayID? = nil) async {
+            var observation = present("A")
+            observation.controllerReadStart = read
+            observation.controllersFresh = fresh
+            observation.streamedDisplay = display
+            _ = session.update([reading(observation)], now: at(time), uptime: time)
+            let names = session.observedControllers
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: session.owner?.logName,
+                                     controllers: names, streamedDisplay: session.tracked?.observation.streamedDisplay,
+                                     unconfirmedDisplay: session.unconfirmedDisplay)
+            await rig.set.idle()
+        }
+        await send(100, read: 100)
+        await rig.pull(finder)
+        await send(100.5, read: 100.5, fresh: false)
+        await send(101, read: 100.2, display: 99999)
+        #expect(session.observedControllers.isEmpty && session.tracked == nil)
+        rig.journal.clear()
+        await send(101.5, read: 101.1)
+        #expect(rig.set.state.suspended)
+        #expect(!rig.journal.all.contains(where: { $0.hasPrefix("focus ") }))
+        let current = try #require(rig.set.state.desks[.phone]?.display)
+        await send(102, read: 102, display: current)
+        #expect(!rig.set.state.suspended)
+    }
+
     @Test func externalFocusFollowsOnlyManagedWindowsOnThisDisplay() async throws {
         let rig = try Rig()
         await rig.ready()
@@ -185,6 +234,29 @@ struct WorkspaceTests {
             #expect(rig.desk.state.placed?.window == ghostty)
             #expect(rig.set.state.desks[.phone]?.recent.count == 2)
         }
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func emptyReadRetainsWrongStream(_ order: Int) async throws {
+        let rig = try Rig()
+        func send(_ names: [String], _ display: DisplayID? = nil) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test",
+                                     controllers: names, streamedDisplay: display)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(finder)
+        if order == 0 { await send(["A"], 99999) }
+        await send([], order == 1 ? 99999 : nil)
+        if order == 2 { await send([], 99999) }
+        rig.journal.clear()
+        await send(["A"])
+        #expect(rig.set.state.suspended)
+        #expect(!rig.journal.all.contains(where: { $0.hasPrefix("focus ") }))
+        let current = try #require(rig.set.state.desks[.phone]?.display)
+        await send(["A"], current)
+        #expect(!rig.set.state.suspended)
+        #expect(rig.desk.state.placed?.window == finder)
     }
 
     @Test func wrongStreamCannotUncover() async throws {

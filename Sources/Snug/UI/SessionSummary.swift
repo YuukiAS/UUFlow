@@ -26,6 +26,9 @@ struct KeyboardPolicyRow: View {
         } else {
             if state.connection == .idle { Text(state.keyboardResult) }
             if state.policyPending { Text(KeyboardText.waiting) }
+            else if state.awaitingRelease && state.keyboardLink == .manual {
+                Text("确认按键已松开后，可重新启用自动接管。").font(.callout)
+            }
         }
         if state.policyFailed && !state.awaitingRelease { Text(KeyboardText.failed) }
     }

@@ -195,7 +195,7 @@ final class ScreenWindows {
             header?.setFrame(panes.remainder.divided(atDistance: layout.header, from: .maxYEdge).slice, display: true)
         }
 
-        let showList = panel.listVisible
+        let showList = state.desks.showsLibrary(on: id)
         let watching = state.watching(id) || (panel.display == nil && state.screensInUse && state.streamedDisplay == display)
         if showList {
             list.orderFrontRegardless()
@@ -203,7 +203,8 @@ final class ScreenWindows {
             if state.streamedDisplay == display { WorkspaceClock.mark("串流屏幕匹配") }
         } else { list.orderOut(nil) }
         // 手机离开了就关掉搜索、型号页，交还键盘：不然在主屏上打的字会进到看不见的输入框
-        if showList && watching && state.desks.matchesStream(display) { pages.resume() }
+        if !showList && panel.listVisible { pages.suspend() }
+        else if showList && watching && state.desks.matchesStream(display) { pages.resume() }
         else { pages.close() }
         // 手机离开了还在裁剪：取消回到缩略图，不然这块屏的手势翻译一直停着，手机上又看不到裁剪界面
         if !watching, screenshot?.isCropping == true {

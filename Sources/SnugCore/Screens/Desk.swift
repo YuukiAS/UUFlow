@@ -720,15 +720,19 @@ public final class Desk {
 
     var preferredSize: TouchSize?
 
-    /// 只调当前触屏。最小窗口尺寸导致实际档位偏离时，调用方必须回退。
-    func resizeCurrent(_ key: WindowKey, width: Int) async -> Bool {
+    /// 手选档必须精确命中。自动从基准档开始，允许按应用实测的最小尺寸向上调整。
+    func resizeCurrent(_ key: WindowKey, width: Int, automatic: Bool = false) async -> Bool {
         guard behavior.touch, wanted, !invalidated, screenFit.widths.contains(width),
               var current = placement, current.window.key == key else { return false }
+        if automatic {
+            await screens.setWidth(id, width)
+            guard screens.width(id) == width, stillSelected, wanted, !invalidated else { return false }
+        }
         current.width = width
         current.settled = nil
         let moved = await fill(&current) != nil
         placement = current
-        return moved && current.width == width && screens.width(id) == width
+        return moved && (automatic || current.width == width) && screens.width(id) == current.width
     }
 
     /// 撤屏快照可能早于队列里实际恢复屏宽的动作，不能把未确认值带到重连。

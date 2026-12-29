@@ -175,7 +175,7 @@ struct WorkspaceNavigation: View {
                     }
                     VStack(alignment: .leading, spacing: 3 * scale) {
                         Text(label).font(.system(size: 13 * scale, weight: .semibold)).truncationMode(.middle)
-                        Text(window.app).font(.system(size: 12 * scale)).foregroundStyle(.secondary)
+                        Text(window.app).font(.system(size: 12 * scale)).foregroundStyle(Color.primary.opacity(0.8))
                     }
                     .lineLimit(1)
                 }
@@ -204,7 +204,7 @@ struct WorkspaceNavigation: View {
             }
             .padding(.horizontal, side ? 1 : 10)
             .frame(minWidth: side ? 0 : 48 * scale, maxWidth: side ? .infinity : nil, minHeight: 48 * scale)
-            .foregroundStyle(primary ? Color.accentColor : Color.primary)
+            .foregroundStyle(Color.primary)
             .background(chosen || primary ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
         }

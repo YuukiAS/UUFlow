@@ -456,7 +456,8 @@ enum RenderSamples {
         for (w, h) in [(667,320), (844,390), (915,412), (1180,820), (820,1180)] {
             let variants: [(String, WindowAction.Stage)] = [
                 ("menu", .menu), ("close", .close), ("quit", .quit), ("pending", .unavailable), ("sizes", .sizes),
-                ("ready", .menu), ("waiting", .waiting), ("unsaved", .waitingForSave), ("editing", .editing)
+                ("ready", .menu), ("waiting", .waiting), ("unsaved", .waitingForSave), ("editing", .editing),
+                ("other-edits", .waitingForSave), ("preview", .preview(.room, 0)), ("automatic", .sizes)
             ]
             for (label, stage) in variants {
                 let size = CGSize(width: w, height: h)
@@ -473,7 +474,12 @@ enum RenderSamples {
                     state.accessibilityTrusted = true
                     state.streamedDisplay = 101
                     desk.listVisible = false
-                    let action = WindowAction(screen: id, stage: stage, window: item, app: running, tabCount: 7)
+                    let fit = state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard
+                    let shown: WindowAction.Stage = label == "preview" ? .preview(.room, ProcessInfo.processInfo.systemUptime + 12) : stage
+                    let action = WindowAction(screen: id, stage: shown, window: item, app: running, tabCount: 7,
+                                              operation: label == "other-edits" ? .quit : .close,
+                                              currentWidth: label == "automatic" ? fit.baseWidth + 40 : TouchSize.standard.width(in: fit),
+                                              canEditHere: label == "unsaved")
                     let ready = label == "ready"
                     if !ready { state.desks = DeskSet.State(rendering: action) }
                     state.desks.desks[id] = desk

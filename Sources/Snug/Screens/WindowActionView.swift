@@ -28,7 +28,8 @@ enum WindowActionText {
         case .close: return "关闭「\(action.window?.displayTitle ?? name)」？"
         case .quit: return "退出 \(name)？"
         case .force: return "强制退出 \(name)？"
-        case .waitingForSave, .editing: return "有未保存的更改"
+        case .waitingForSave: return "有未保存的更改"
+        case .editing: return action.operation == .quit ? "保存后将继续退出应用" : "保存后将继续关闭窗口"
         case .sending, .waiting: return awaiting
         }
     }
@@ -40,7 +41,10 @@ enum WindowActionText {
         case .close:
             let tabs = action.tabCount.map { "其中的 \($0) 个标签页" } ?? "其中的标签页"
             return "只关闭 \(name) 的这个窗口及\(tabs)。\n其他窗口保持打开。"
-        case .waitingForSave: return "请在 \(name) 中处理更改。取消后会回到原窗口。"
+        case .waitingForSave:
+            let result = action.operation == .quit ? "退出 \(name)" : "关闭所选窗口"
+            let instruction = action.canEditHere ? "取消可保留当前窗口。" : "如需切换窗口处理更改，请先取消。"
+            return "确认更改已保存后，将继续\(result)。\n\(instruction)"
         case .force: return forceDetail
         case .unavailable: return retry
         case .waiting: return "请在 \(name) 中处理提示。"
@@ -166,7 +170,7 @@ struct WindowActionView: View {
                 Spacer(minLength: 0)
                 if action.stage == .checking || action.stage == .sending { ProgressView().controlSize(.small) }
                 cancel
-                if action.stage == .waitingForSave, !state.panel(action.screen).listVisible,
+                if action.stage == .waitingForSave, action.canEditHere, !state.panel(action.screen).listVisible,
                    let key = action.window?.key, key == placed?.window.key {
                     Button { intents.respond(action, .editing) } label: {
                         Text("在原窗口处理").padding(.horizontal, 8).frame(minHeight: 48)
@@ -197,27 +201,42 @@ struct WindowActionView: View {
     private var sizes: some View {
         let fit = state.panel(action.screen).actualFit ?? state.screen(action.screen).map(ScreenPlan.fit(of:)) ?? .standard
         return VStack(alignment: .leading, spacing: 10) {
-            HStack { title; Spacer(); cancel }
+            HStack {
+                title
+                if let actual = action.currentWidth, !TouchSize.allCases.contains(where: { $0.width(in: fit) == actual }) {
+                    Text("当前 \(actual) × \(Int(fit.size(width: actual).height))").font(.callout)
+                }
+                Spacer()
+                cancel
+            }
             HStack(spacing: 8) {
                 ForEach(TouchSize.allCases, id: \.self) { choice in
                     let width = choice.width(in: fit)
+                    let selected = width != nil && action.currentWidth == width
                     Button { intents.tool(action, .trySize(choice)) } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(sizeLabel(choice)).font(.system(size: 15, weight: .bold))
+                            HStack(spacing: 4) {
+                                Text(sizeLabel(choice)).font(.system(size: 15, weight: .bold))
+                                if selected {
+                                    Image(systemName: "checkmark").font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(accent).accessibilityHidden(true)
+                                }
+                            }
                             if let width {
                                 Text("\(width) × \(Int(fit.size(width: width).height))")
-                                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                                    .font(.system(size: 13)).foregroundStyle(Color.primary.opacity(0.8))
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
                         .padding(.horizontal, 12)
-                        .background(surface, in: RoundedRectangle(cornerRadius: 9))
+                        .background(selected ? accent.opacity(0.12) : surface, in: RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(PressableStyle()).disabled(width == nil)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             Text("只调整当前远程桌面，预览 12 秒后自动还原。")
-                .font(.system(size: 14)).foregroundStyle(.secondary)
+                .font(.system(size: 14)).foregroundStyle(Color.primary.opacity(0.8))
             HStack {
                 Button(WindowActionText.font) { intents.respond(action, .menu) }
                 Spacer()
@@ -230,26 +249,18 @@ struct WindowActionView: View {
     }
 
     private func preview(_ choice: TouchSize, until deadline: TimeInterval) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                countdown(choice, until: deadline)
-                Spacer()
-                keepSize
-            }
-            VStack(spacing: 0) {
-                countdown(choice, until: deadline)
-                keepSize
-            }
-        }
-        .font(.system(size: 14, weight: .semibold))
-        .padding(.horizontal, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(paper)
-    }
-
-    private func countdown(_ choice: TouchSize, until deadline: TimeInterval) -> some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let seconds = max(0, Int(ceil(deadline - ProcessInfo.processInfo.systemUptime)))
-            Text("\(sizeLabel(choice))   \(seconds) 秒后还原").monospacedDigit().fixedSize()
+            let countdown = Text("\(sizeLabel(choice))   \(seconds) 秒后还原").monospacedDigit().fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { countdown; Spacer(); keepSize }
+                VStack(spacing: 0) { countdown; keepSize }
+            }
+            .disabled(seconds == 0)
+            .opacity(seconds == 0 ? 0.6 : 1)
+            .font(.system(size: 14, weight: .semibold))
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(paper)
         }
     }
 

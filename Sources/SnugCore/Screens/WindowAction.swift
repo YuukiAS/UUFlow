@@ -19,8 +19,13 @@ public struct WindowAction: Equatable, Sendable {
     public let app: RunningApp
     public let tabCount: Int?
     public let operation: Stage?
+    public let currentWidth: Int?
+    public let canEditHere: Bool
 
-    public init(screen: ScreenID, stage: Stage, window: WindowInfo?, app: RunningApp, tabCount: Int? = nil, operation: Stage? = nil) {
+    public init(screen: ScreenID, stage: Stage, window: WindowInfo?, app: RunningApp, tabCount: Int? = nil,
+                operation: Stage? = nil, currentWidth: Int? = nil, canEditHere: Bool = false) {
+        self.currentWidth = currentWidth
+        self.canEditHere = canEditHere
         self.operation = [.close, .quit, .force].contains(stage) ? stage : operation
         self.tabCount = tabCount
         self.screen = screen
@@ -29,8 +34,9 @@ public struct WindowAction: Equatable, Sendable {
         self.app = app
     }
 
-    func next(_ stage: Stage) -> Self {
-        Self(screen: screen, stage: stage, window: window, app: app, tabCount: tabCount, operation: operation)
+    func next(_ stage: Stage, currentWidth: Int? = nil, canEditHere: Bool = false) -> Self {
+        Self(screen: screen, stage: stage, window: window, app: app, tabCount: tabCount, operation: operation,
+             currentWidth: currentWidth, canEditHere: canEditHere)
     }
 }
 

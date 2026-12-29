@@ -313,8 +313,9 @@ struct WindowActionTests {
         await rig.set.idle()
         #expect(rig.journal.all.isEmpty)
         let waiting = try #require(rig.set.state.action)
-        #expect(waiting.id != confirmation.id)
+        #expect(waiting.id != confirmation.id && waiting.canEditHere)
         rig.set.respond(to: waiting, choosing: .editing)
+        await rig.set.idle()
         let editing = try #require(rig.set.state.action)
         #expect(editing.stage == .editing && editing.id != waiting.id)
         rig.set.respond(to: waiting, choosing: nil)
@@ -681,6 +682,144 @@ struct WindowActionTests {
         rig.set.respond(to: action, choosing: .sending)
         await rig.set.idle()
         #expect(!rig.journal.all.contains("close 7"))
+    }
+
+    @Test(arguments: [true, false])
+    func editRequiresFocusOnTheDocument(_ before: Bool) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.front.withLock { $0 = ghostty.key }
+        rig.windows.edited.withLock { $0[ghostty.key] = true }
+        rig.set.beginAction(.close, on: .phone, window: ghostty)
+        await rig.set.idle()
+        rig.set.respond(to: try #require(rig.set.state.action), choosing: .sending)
+        let waiting = try #require(rig.set.state.action)
+        if before { rig.windows.front.withLock { $0 = finder.key } }
+        rig.set.respond(to: waiting, choosing: .editing)
+        await rig.set.idle()
+        if !before {
+            #expect(rig.set.state.action?.stage == .editing)
+            rig.windows.front.withLock { $0 = finder.key }
+            rig.set.verifyAction()
+            await rig.set.idle()
+        }
+        #expect(rig.set.state.action?.stage == .unavailable)
+        rig.windows.edited.withLock { $0[ghostty.key] = false }
+        rig.set.verifyAction()
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains("close 7"))
+    }
+
+    @Test(arguments: ["cancel", "expire", "keep", "lost", "after", "brief"])
+    func previewFromLibrary(_ outcome: String) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.front.withLock { $0 = ghostty.key }
+        let before = rig.displays.width(101)
+        rig.set.showList(on: .phone)
+        await rig.set.idle()
+        rig.set.beginAction(.menu, on: .phone, window: ghostty)
+        await rig.set.idle()
+        rig.set.tool(try #require(rig.set.state.action), .size)
+        #expect(rig.set.state.showsLibrary(on: .phone))
+        if outcome == "lost" {
+            rig.windows.onMove { [windows = rig.windows] _ in windows.front.withLock { $0 = nil } }
+        }
+        rig.set.tool(try #require(rig.set.state.action), .trySize(.room))
+        await rig.set.idle()
+        let preview = try #require(rig.set.state.action)
+        if outcome == "lost" {
+            #expect(preview.stage == .unavailable && rig.set.state.showsLibrary(on: .phone))
+            #expect(rig.displays.width(101) == before)
+            return
+        }
+        guard case .preview = preview.stage else { Issue.record("预览未出现"); return }
+        #expect(!rig.set.state.showsLibrary(on: .phone))
+        #expect(rig.desk.state.listVisible)
+        if outcome == "after" || outcome == "brief" {
+            if outcome == "brief" { rig.windows.nextFocus.withLock { $0 = finder.key } }
+            else { rig.windows.front.withLock { $0 = finder.key } }
+            rig.set.verifyAction()
+            await rig.set.idle()
+            #expect(rig.set.state.action?.stage == .unavailable && rig.set.state.showsLibrary(on: .phone))
+            #expect(rig.displays.width(101) == before)
+            rig.windows.front.withLock { $0 = ghostty.key }
+            rig.set.tool(preview, .keep(remember: true))
+            await rig.set.idle()
+            #expect(rig.displays.width(101) == before)
+            return
+        }
+        switch outcome {
+        case "keep": rig.set.tool(preview, .keep(remember: false))
+        case "expire":
+            rig.timeline.advance(12)
+            rig.set.verifyAction()
+        default: rig.set.respond(to: preview, choosing: nil)
+        }
+        await rig.set.idle()
+        #expect(rig.set.state.action == nil && rig.set.state.showsLibrary(on: .phone))
+        #expect((rig.displays.width(101) == before) == (outcome != "keep"))
+    }
+
+    @Test(arguments: ["automatic", "exact", "unavailable", "lost"])
+    func automaticSizeUsesWindowMinimum(_ mode: String) async throws {
+        let rig = try Rig()
+        rig.windows.setMinSize(ghostty.key, width: 574)
+        rig.set.setSessionWishes([rig.desk.wish], owner: "remote", controllers: ["phone"])
+        await rig.set.idle()
+        await rig.pull(ghostty)
+        rig.windows.front.withLock { $0 = ghostty.key }
+        var saved = [TouchSize?]()
+        rig.set.rememberSize = { _, _, value in saved.append(value); return true }
+        func sizes() async throws -> WindowAction {
+            rig.set.beginAction(.menu, on: .phone, window: ghostty)
+            await rig.set.idle()
+            rig.set.tool(try #require(rig.set.state.action), .size)
+            return try #require(rig.set.state.action)
+        }
+        let first = try await sizes()
+        #expect(first.currentWidth == 580)
+        rig.set.tool(first, .trySize(.room))
+        await rig.set.idle()
+        rig.set.tool(try #require(rig.set.state.action), .keep(remember: true))
+        await rig.set.idle()
+        #expect(saved == [.room] && rig.displays.width(101) == 740)
+        let second = try await sizes()
+        #expect(second.currentWidth == 740)
+        rig.displays.switchFails = mode == "unavailable"
+        if mode == "lost" {
+            rig.windows.onMove { [windows = rig.windows] _ in windows.front.withLock { $0 = nil } }
+        }
+        rig.set.tool(second, mode == "exact" ? .trySize(.larger) : .automatic)
+        await rig.set.idle()
+        if mode == "automatic" {
+            #expect(rig.displays.width(101) == 580)
+            #expect(saved == [.room, nil] && rig.set.state.action == nil)
+        } else {
+            #expect(saved == [.room] && rig.displays.width(101) == 740)
+            #expect(rig.set.state.action?.stage == (mode == "lost" ? .unavailable : .sizeFailed))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func cannotOfferEditInUnrelatedWindow(_ both: Bool) async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        let other = WindowKey(pid: 10, id: 111)
+        rig.windows.add(other, frame: ghosttyHome, info: ghostty)
+        rig.windows.front.withLock { $0 = ghostty.key }
+        rig.windows.edited.withLock { $0 = [ghostty.key: both, other: true] }
+        rig.set.beginAction(.quit, on: .phone, window: ghostty)
+        await rig.set.idle()
+        rig.set.respond(to: try #require(rig.set.state.action), choosing: .sending)
+        let waiting = try #require(rig.set.state.action)
+        #expect(waiting.stage == .waitingForSave && !waiting.canEditHere)
+        rig.set.respond(to: waiting, choosing: .editing)
+        #expect(rig.set.state.action?.stage != .editing)
+        #expect(!rig.journal.all.contains("quit 10"))
     }
 
     @Test(arguments: [11.99, 12.0, 12.01])

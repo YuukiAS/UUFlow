@@ -31,6 +31,14 @@ public final class DeskSet {
         public fileprivate(set) var reportedStream: DisplayID?
         fileprivate var needsStreamConfirmation = false
 
+        package func showsLibrary(on id: ScreenID) -> Bool {
+            guard let desk = desks[id], desk.listVisible else { return false }
+            // 只在预览期间移开资源库，不改操作来源。取消、到期或保留后仍回到原列表。
+            if let action, action.screen == id, case .preview = action.stage,
+               let key = action.window?.key, key == desk.placed?.window.key { return false }
+            return true
+        }
+
         public func matchesStream(_ surface: DisplayID?) -> Bool {
             !needsStreamConfirmation && (reportedStream == nil || reportedStream == surface)
         }
@@ -1378,9 +1386,19 @@ extension DeskSet {
         guard let next else { return clearAction() }
         guard let scope = pending.scope else { return }
         if action.stage == .waitingForSave, next == .editing {
-            guard !pending.list, let anchor = pending.anchor, anchor == action.window?.key,
+            guard action.canEditHere, !pending.list, let anchor = pending.anchor, anchor == action.window?.key,
                   pending.valid(), mayRequestAction(pending.display) else { return invalidate(pending) }
-            state.action = action.next(.editing)
+            // 解除遮挡前确认键盘焦点仍在这份文稿。其他屏的前台不接收本次保存。
+            let checking = action.next(.checking)
+            state.action = checking
+            lane.run {
+                guard self.pendingAction === pending, self.state.action == checking,
+                      let permit = pending.permit,
+                      let current = await self.windows.actionScope(pid: anchor.pid),
+                      await self.current(pending, action: permit.action, scope: current, requireFocus: true),
+                      self.state.action == checking else { return self.invalidate(pending) }
+                self.state.action = action.next(.editing)
+            }
             return
         }
         if action.stage == .sizes && next == .menu {
@@ -1399,8 +1417,12 @@ extension DeskSet {
         let permit = WindowPermit(action, scope, display: pending.display,
                                   anchor: pending.anchor, bounds: screens.bounds(pending.screen))
         pending.permit = permit
-        if !permit.unsaved(in: scope).isEmpty {
-            state.action = action.next(.waitingForSave)
+        let edited = permit.unsaved(in: scope)
+        if !edited.isEmpty {
+            // 整个应用退出时，有更改的可能是另一个屏幕上的文稿。
+            let here = !pending.list && pending.anchor == action.window?.key
+                && edited.count == 1 && edited.first == pending.anchor
+            state.action = action.next(.waitingForSave, canEditHere: here)
             return
         }
         send(permit)
@@ -1420,13 +1442,20 @@ extension DeskSet {
 
     /// 跨屏焦点不覆盖原屏上的前台身份。读不到焦点、该屏改选或原窗口移走则撤销。
     private func current(_ pending: PendingAction, action: WindowAction, scope: ApplicationWindows,
-                         afterRestore: Bool = false) async -> Bool {
+                         afterRestore: Bool = false, requireFocus: Bool = false) async -> Bool {
         guard pendingAction === pending, pending.valid(), mayRequestAction(pending.display),
               let desk = desks[pending.screen], desk.state.work == nil, !desk.state.desktop,
               desk.state.listVisible == pending.list, desk.placedWindow == pending.anchor,
               WindowPermit(action, pending.scope ?? scope).matches(scope) else { return false }
+        // 预览和编辑会揭开文稿。首尾任一次看到焦点离开，都不能再沿用原操作。
+        let strict: Bool
+        switch state.action?.stage {
+        case .preview, .editing: strict = true
+        default: strict = requireFocus
+        }
         if let anchor = pending.anchor {
-            guard let bounds = screens.bounds(pending.screen), let focus = await windows.focusedWindow() else { return false }
+            guard let bounds = screens.bounds(pending.screen), let focus = await windows.focusedWindow(),
+                  !strict || focus == anchor else { return false }
             let visible = await windows.windows(in: bounds)
             let moved = afterRestore && pending.prepared.contains { $0.key == anchor && $0.desk === desk }
             guard (moved || visible[anchor] != nil), bounds == screens.bounds(pending.screen) else { return false }
@@ -1434,6 +1463,9 @@ extension DeskSet {
                 guard let rect = await windows.frames(of: focus.pid)[focus],
                       !bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return false }
             }
+        }
+        if strict {
+            guard let anchor = pending.anchor, await windows.focusedWindow() == anchor else { return false }
         }
         return pendingAction === pending && pending.valid() && mayRequestAction(pending.display)
             && desk.placedWindow == pending.anchor && desk.state.work == nil && desk.state.listVisible == pending.list
@@ -1586,7 +1618,7 @@ extension DeskSet {
         guard let pending = pendingAction, state.action == action else { return }
         switch (action.stage, tool) {
         case (.menu, .size):
-            state.action = action.next(.sizes)
+            state.action = action.next(.sizes, currentWidth: screens.width(pending.screen))
             return
         case (.menu, .newWindow), (.menu, .siblings), (.menu, .screenshot), (.menu, .zoom),
              (.sizes, .trySize), (.sizes, .automatic), (.preview, .keep):
@@ -1599,7 +1631,7 @@ extension DeskSet {
             guard self.pendingAction === pending, self.state.action == checking,
                   let desk = self.desks[pending.screen], let key = action.window?.key,
                   let scope = await self.windows.actionScope(pid: key.pid),
-                  await self.current(pending, action: action, scope: scope),
+                  await self.current(pending, action: action, scope: scope, requireFocus: action.stage == .sizes || pending.originalWidth != nil),
                   self.state.action == checking else { return self.invalidate(pending) }
             switch tool {
             case .size: return
@@ -1612,13 +1644,17 @@ extension DeskSet {
                     return
                 }
                 pending.originalWidth = before
-                let ok = await desk.resizeCurrent(key, width: width)
+                let ok = await desk.resizeCurrent(key, width: width, automatic: size == nil)
                 guard self.pendingAction === pending, self.state.action == checking else { return }
                 guard ok, pending.valid(), self.mayRequestAction(pending.display) else {
                     self.restoreSize(pending)
                     self.state.action = action.next(.sizeFailed)
                     return
                 }
+                // 调整时系统可能切走焦点或重建窗口。只有原目标仍有效才揭开列表或更新偏好。
+                guard let refreshed = await self.windows.actionScope(pid: key.pid),
+                      await self.current(pending, action: action, scope: refreshed, requireFocus: true),
+                      self.state.action == checking else { return self.invalidate(pending) }
                 if let size {
                     self.state.action = action.next(.preview(size, self.timeline.now + 12))
                 } else {

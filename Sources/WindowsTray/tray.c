@@ -70,6 +70,7 @@ static BOOL configure(const char *window, const char *executable) {
 const char *uf_cli(void) { return cli[0] ? cli : NULL; }
 int32_t uf_injected(void) { return injectedModifiers != 0; }
 int32_t uf_down(int32_t vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+uint64_t uf_clock(void) { return GetTickCount64(); }
 
 static BOOL match(HWND hwnd, DWORD *pid) {
     wchar_t current[513], image[1024];

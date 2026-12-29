@@ -45,6 +45,7 @@ public:
     bool ready() const { return valid; }
     bool remote() const { return toRemote; }
     bool draining() const { return captured.any() || discarded.any(); }
+    bool awaitingRelease(int vk) const { return captured[vk] || discarded[vk]; }
     View view() const { return {this, generation, toRemote}; }
     bool choose(View snapshot);
     void toggle() { choose(view()); }

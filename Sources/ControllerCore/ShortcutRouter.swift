@@ -86,7 +86,9 @@ public struct ShortcutRouter: Sendable {
     private var sequence: UInt64 = 0
     private var delivered: UInt64 = 0
     private var discarded = Set<Key>()
+    private(set) var tailRepeats: UInt64 = 0
     public var draining: Bool { !discarded.isEmpty || !captured.isEmpty }
+    public func awaitingRelease(_ key: Key) -> Bool { discarded.contains(key) || captured.contains(key) }
     public mutating func cancelTap() { candidate = nil }
 
     /// 新确认或重新聚焦时，已经按住的键只能参与组合，不能补出一次单击。
@@ -132,7 +134,10 @@ public struct ShortcutRouter: Sendable {
                 held.remove(key)
                 return .consume
             }
-            if repeating || held.contains(key) { return .consume }
+            if repeating || held.contains(key) {
+                tailRepeats &+= 1
+                return .consume
+            }
             discarded.remove(key)
         }
         guard ready else { return .pass }

@@ -147,7 +147,10 @@ final class Monitor {
         guard let profile, let tap else { return }
         if needsRestart {
             drop(disabled ? .failure : .ended)
-            guard pilot.canStopListening(at: Pilot.now, held: [48, 123, 124, 1].contains { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }) else { return }
+            let router = pilot.router
+            guard pilot.canStopListening(at: Pilot.now, held: [48, 123, 124, 1].contains {
+                router.awaitingRelease(ShortcutRouter.macKey($0)) && CGEventSource.keyState(.hidSystemState, key: $0)
+            }) else { return }
             CFMachPortInvalidate(tap)
             self.tap = nil
             return

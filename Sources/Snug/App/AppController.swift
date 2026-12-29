@@ -207,12 +207,16 @@ final class AppController: Sendable {
     /// 停止监控（退出收尾前调用）
     func stopMonitoring() {
         receiver?.stop()
-        receiver = nil
         tickTimer?.invalidate()
         tickTimer = nil
         if !preview { _ = keyboardOutput.update(SessionKeyboard(), now: Date()) }
         watcher?.stop()
         remotes.forEach { $0.stop() }
+    }
+
+    func finishReceiving() async {
+        await receiver?.finish()
+        receiver = nil
     }
 
     // MARK: 每拍

@@ -50,24 +50,34 @@ final class WindowsController: @unchecked Sendable {
     }
 
     private func event(_ vk: Int32, flags: Int32) -> Int32 {
+        let winStart = uf_clock()
+        let now = Pilot.now
         if ended { drop(.ended) }
         if pilot.router.ready, uf_focused() == 0 { drop(.lostFocus) }
         pilot.check(focused: true, at: Pilot.now)
         let was = pilot.router.destination
-        let dragging = flags & 4 != 0 || [1, 2, 4, 5, 6].contains { uf_down(Int32($0)) != 0 }
-        let decision = pilot.router.handle(R.windowsKey(UInt16(truncatingIfNeeded: vk)), down: flags & 1 != 0, at: Pilot.now,
-                                           repeating: flags & 2 != 0, pointerHeld: dragging)
+        let age = UInt64(UInt32(bitPattern: flags) >> 3)
+        let edge = now - min(now, age)
+        let blocked = flags & 4 != 0 || age >= 500 || age > now || Pilot.now - edge >= 500 ||
+            (vk == 162 && uf_down(163) != 0) || (vk == 163 && uf_down(162) != 0) ||
+            [1, 2, 4, 5, 6].contains { uf_down(Int32($0)) != 0 }
+        let decision = pilot.router.handle(R.windowsKey(UInt16(truncatingIfNeeded: vk)), down: flags & 1 != 0,
+                                           at: edge, repeating: flags & 2 != 0, pointerHeld: blocked)
         if was != pilot.router.destination { sent = nil }
         switch decision {
         case .pass: return 0
         case .consume: return 1
         case .send(let request):
-            guard let pair, let code = pilot.consume(request, focused: uf_focused() != 0, at: Pilot.now) else {
+            guard let pair, let limit = pilot.frameDeadline(at: now, until: deadline),
+                  let code = pilot.consume(request, focused: uf_focused() != 0, at: Pilot.now) else {
                 drop(.failure)
                 return 1
             }
             let keys = pair.keys(code).map(Int32.init)
-            let posted = keys.withUnsafeBufferPointer { uf_send($0.baseAddress, Int32($0.count)) }
+            // 用同一回调起点换算时钟，不给复核焦点与编码额外延时。
+            let posted = keys.withUnsafeBufferPointer {
+                uf_send_until($0.baseAddress, Int32($0.count), winStart + (limit - now))
+            }
             guard posted != 0 else { drop(.failure); return 1 }
             sent = Pilot.now
             print("controller slot=\(pilot.count) suppressed=1 requested=1 confirmed=unknown")
@@ -115,7 +125,10 @@ final class WindowsController: @unchecked Sendable {
         }
         present()
         guard !isolated, ended || failed else { return 0 }
-        return pilot.canStopListening(at: Pilot.now, held: [9, 20, 0x25, 0x27, 0x53].contains { uf_down(Int32($0)) != 0 }) ? 1 : 0
+        let router = pilot.router
+        return pilot.canStopListening(at: Pilot.now, held: [9, 20, 0x25, 0x27, 0x53].contains {
+            router.awaitingRelease(R.windowsKey($0)) && uf_down(Int32($0)) != 0
+        }) ? 1 : 0
     }
 
     func run() -> Int32 {

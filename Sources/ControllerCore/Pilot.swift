@@ -44,6 +44,7 @@ public struct Pilot: Sendable {
     public var router: ShortcutRouter
     private var proof: UInt64?
     private var drainStarted: UInt64?
+    private var tailRepeats: UInt64 = 0
     public private(set) var count = 0
     public var exhausted: Bool { count >= 4 }
     public static var now: UInt64 { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
@@ -55,7 +56,11 @@ public struct Pilot: Sendable {
     /// 终态不再投递，只等待已截获的键松开。漏收松键时用物理状态兜底。
     public mutating func canStopListening(at now: UInt64, held: @autoclosure () -> Bool) -> Bool {
         guard router.draining else { return true }
-        guard let start = drainStarted else { drainStarted = now; return false }
+        guard let start = drainStarted, tailRepeats == router.tailRepeats else {
+            tailRepeats = router.tailRepeats
+            drainStarted = now
+            return false
+        }
         return now >= start && now - start >= 5000 && !held()
     }
 

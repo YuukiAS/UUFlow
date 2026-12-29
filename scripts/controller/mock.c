@@ -9,6 +9,8 @@ int32_t uf_focused(void) { abort(); }
 int32_t uf_injected(void) { abort(); }
 int32_t uf_down(int32_t vk) { abort(); }
 int32_t uf_send(const int32_t *frame, int32_t count) { abort(); }
+int32_t uf_send_until(const int32_t *frame, int32_t count, uint64_t deadline) { abort(); }
+uint64_t uf_clock(void) { abort(); }
 const char *uf_cli(void) { abort(); }
 void uf_display(int32_t r, int32_t d, int32_t s, const char *label, int32_t why) {
     ready = r;

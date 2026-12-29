@@ -154,6 +154,7 @@ extension AppController: AppIntents {
         }
         Task { @MainActor in
             await desks.shutdown()
+            await finishReceiving()
             finish(true)
         }
         let timer = Timer(timeInterval: timeout, repeats: false) { _ in

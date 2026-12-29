@@ -55,6 +55,8 @@ int Controller::event(int key, int flags) {
     if (key == 162 || key == 163) blocked |= uf_down(key == 162 ? 163 : 162) != 0;
     for (int vk : {1, 2, 4, 5, 6}) blocked |= uf_down(vk) != 0;
     auto result = router.key(key, flags & 1, edge, flags & 2, blocked);
+    // 钩子看见的重复按下优先于异步查询的一次空读。
+    if (stopped && result.consume && (flags & 1)) drainStart = now;
     if (before != router.remote()) sent = false;
     if (!result.action) return result.consume;
 
@@ -89,7 +91,7 @@ bool Controller::canStop() {
     if (!router.draining()) return true;
     if (!drainStart) drainStart = probe.now();
     if (probe.now() - *drainStart < 5000) return false;
-    for (int vk : {9, 20, 37, 39, 83}) if (uf_down(vk)) return false;
+    for (int vk : {9, 20, 37, 39, 83}) if (router.awaitingRelease(vk) && uf_down(vk)) return false;
     return true;
 }
 

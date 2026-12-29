@@ -2,6 +2,107 @@ import Testing
 @testable import ControllerCore
 
 @Suite struct ReceiverTests {
+    @Test func uncertainSourceDisarmsReceiver() throws {
+        var q = PilotQueue(try #require(PilotPair("1234")))
+        let down = q.edge(13, down: true, repeated: false, at: 101, delivered: 101, since: 99)
+        #expect(down.consume)
+        q.sourceLost()
+        let up = q.edge(13, down: false, repeated: false, at: 110, delivered: 110, since: nil)
+        #expect(!up.consume)
+    }
+
+    @Test func repeatedDownOrLateUpCannotStealOwnership() throws {
+        var q = PilotQueue(try #require(PilotPair("1234")))
+        func consume(_ down: Bool, _ time: UInt64, _ grant: UInt64?) -> Bool {
+            q.edge(13, down: down, repeated: false, at: time, delivered: 120, since: grant).consume
+        }
+        #expect(!consume(true, 100, nil))
+        #expect(!consume(true, 102, 101))
+        #expect(!consume(false, 103, 101))
+        #expect(consume(true, 110, 101))
+        _ = consume(false, 105, 101)
+        #expect(q.draining)
+        #expect(consume(false, 115, nil))
+        #expect(!q.draining)
+        #expect(consume(true, 400000, 101))
+        #expect(consume(false, 120, 101))
+        #expect(!q.draining)
+        for key in try #require(PilotPair("1234")).keys(13) {
+            for down in [true, false] {
+                _ = q.edge(key, down: down, repeated: false, at: 130, delivered: 130, since: 101)
+            }
+        }
+        #expect(q.count == 1)
+    }
+
+    @Test func interruptedDelivery() throws {
+        let pair = try #require(PilotPair("1234"))
+        for delivered in 0...16 {
+            var queue = PilotQueue(pair)
+            for edge in 0..<delivered {
+                let code = pair.keys(13)[edge / 2]
+                let t = UInt64(100 + edge)
+                let result = queue.edge(code, down: edge.isMultiple(of: 2), repeated: false,
+                                        at: t, delivered: t, since: 99)
+                #expect(result.consume)
+                #expect((result.slot != nil) == (edge == 15))
+            }
+            #expect(queue.draining == !delivered.isMultiple(of: 2))
+            #expect((queue.next(at: 120) != nil) == (delivered == 16))
+        }
+    }
+
+    @Test func receiverReleaseOwnership() throws {
+        let pair = try #require(PilotPair("4321"))
+        var q = PilotQueue(pair)
+        func event(_ down: Bool, _ repeatKey: Bool, _ grant: UInt64?) -> Bool {
+            q.edge(13, down: down, repeated: repeatKey, at: 100, delivered: 101, since: grant).consume
+        }
+        #expect(!event(true, false, nil))
+        #expect(!event(true, true, 90))
+        #expect(!event(false, false, 90))
+        #expect(event(true, false, 90))
+        q.cancel()
+        #expect(q.draining)
+        #expect(event(true, true, nil))
+        #expect(event(false, false, nil))
+        #expect(!q.draining)
+        for gap in 0..<16 {
+            var interrupted = PilotQueue(pair)
+            for i in 0..<16 where i != gap {
+                _ = interrupted.edge(pair.keys(13)[i / 2], down: i % 2 == 0, repeated: false,
+                                     at: UInt64(200 + i), delivered: 230, since: 100)
+            }
+            #expect(interrupted.count == 0)
+        }
+        for gap in 0..<16 {
+            var interrupted = PilotQueue(pair)
+            for i in 0..<16 {
+                if i == gap { interrupted.cancel() }
+                _ = interrupted.edge(pair.keys(13)[i / 2], down: i % 2 == 0, repeated: false,
+                                     at: UInt64(200 + i), delivered: 230, since: i == gap ? nil : 100)
+            }
+            #expect(interrupted.count == 0)
+            #expect(!interrupted.draining)
+        }
+    }
+
+    @Test func repeatWhileDraining() {
+        for platform in [ShortcutRouter.Platform.mac, .windows] {
+            var p = Pilot(platform: platform)
+            p.observe("A", at: 10)
+            p.choose(from: p.router)
+            _ = p.router.handle(.alt, down: true, at: 11)
+            _ = p.router.handle(.tab, down: true, at: 12)
+            p.invalidate(.failure)
+            _ = p.canStopListening(at: 13, held: false)
+            #expect(p.router.handle(.tab, down: true, at: 5014, repeating: true) == .consume)
+            let early = p.canStopListening(at: 5014, held: false)
+            let late = p.canStopListening(at: 10014, held: false)
+            #expect(!early && late)
+        }
+    }
+
     @Test func requireReceiverInputs() {
         let valid = ["UUFLOW_RECEIVE_FROM": "A B", "UUFLOW_PILOT": "2314"]
         #expect(PilotReceiverConfig(valid, otherInstance: false)?.name == "A B")

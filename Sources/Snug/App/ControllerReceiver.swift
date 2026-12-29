@@ -22,7 +22,8 @@ final class ControllerReceiver {
     private let state: AppState
     private var port: CFMachPort?
     private let deadline = Pilot.now + 300_000
-    private var pressed = Set<Int>()
+    private var stopping = false
+    private var trailing: Task<Void, Never>?
     private var pending = false
     private var grantedAt: UInt64?
     private var source: (generation: UUID, pid: pid_t, started: Date)?
@@ -59,16 +60,37 @@ final class ControllerReceiver {
     }
 
     func stop() {
-        if let port { CFMachPortInvalidate(port) }
-        port = nil
+        guard !stopping else { return }
+        stopping = true
+        grantedAt = nil
         cancelScreenshot()
         epoch += 1
         queue.cancel()
         state.controllerFeedback = nil
+        guard queue.draining, let port, CGEvent.tapIsEnabled(tap: port) else { return closeTap() }
+        // 不重开系统已停用的监听，不向会话补键。漏掉尾部时有界退出。
+        let limit = Pilot.now + 3000
+        trailing = Task { @MainActor [self] in
+            while queue.draining && Pilot.now < limit && CGEvent.tapIsEnabled(tap: port) {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
+            }
+            closeTap()
+        }
+    }
+
+    func finish() async {
+        stop()
+        await trailing?.value
+    }
+
+    private func closeTap() {
+        if queue.draining { Log.warn("receiver release unconfirmed") }
+        if let port { CFMachPortInvalidate(port) }
+        port = nil
     }
 
     func sample(_ session: RemoteSession, changes: [SessionTransition]) {
-        guard port != nil else { return }
+        guard port != nil, !stopping else { return }
         if Pilot.now >= deadline || !state.accessibilityTrusted || changes.contains(.interrupted) || changes.contains(.ended) {
             stop()
             return
@@ -113,7 +135,7 @@ final class ControllerReceiver {
     }
 
     private var authorized: Bool {
-        source != nil && port != nil && !state.quitting && state.accessibilityTrusted && Pilot.now < deadline && gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
+        !stopping && source != nil && port != nil && !state.quitting && state.accessibilityTrusted && Pilot.now < deadline && gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
             && state.keyboardService == .applied && state.keyboard.mode != .off
     }
 
@@ -127,40 +149,40 @@ final class ControllerReceiver {
         }
         guard let i = [105,107,113,106,64,79,80,90].firstIndex(of: Int(event.getIntegerValueField(.keyboardEventKeycode))) else { return pass }
         let pid = pid_t(truncatingIfNeeded: event.getIntegerValueField(.eventSourceUnixProcessID))
-        guard pid > 0 else { return pass }
+        guard let source = MainActor.assumeIsolated({ owner.source }), source.pid == pid else { return pass }
         var bytes = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
         let length = Int(proc_pidpath(pid, &bytes, UInt32(bytes.count)))
         guard length > 0, String(decoding: bytes.prefix(length), as: UTF8.self) ==
-                "/Applications/UURemote.app/Contents/Helpers/UURemoteServer" else { return pass }
+                "/Applications/UURemote.app/Contents/Helpers/UURemoteServer",
+              ProcessIdentity.start(pid) == source.started else {
+            MainActor.assumeIsolated {
+                Log.warn("receiver stopped: source identity unavailable")
+                owner.queue.sourceLost()
+                owner.stop()
+            }
+            return pass
+        }
         let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         let eventTime = event.timestamp / 1_000_000
         let consumed = MainActor.assumeIsolated {
-            guard let source = owner.source, source.pid == pid,
-                  ProcessIdentity.start(pid) == source.started else { return false }
             return owner.receive(13 + i, down: type == .keyDown, repeated: repeated, at: eventTime)
         }
         return consumed ? nil : pass
     }
 
     private func receive(_ code: Int, down: Bool, repeated: Bool, at eventTime: UInt64) -> Bool {
-        if !down { return pressed.remove(code) != nil }
-        if pressed.contains(code) { return true }
-        guard authorized, let grantedAt else { return false }
-        if queue.lostFrame || queue.count >= 4 {
-            pressed.insert(code)
-            return true
-        }
-        guard !repeated else { return false }
-        pressed.insert(code)
-        guard let slot = queue.receive(code, now: eventTime, delivered: Pilot.now, since: grantedAt) else {
-            if queue.lostFrame {
+        let grant = authorized ? grantedAt : nil
+        let lost = queue.lostFrame
+        let result = queue.edge(code, down: down, repeated: repeated, at: eventTime, delivered: Pilot.now, since: grant)
+        guard let slot = result.slot else {
+            if !lost && queue.lostFrame {
                 epoch += 1
                 cancelScreenshot()
                 queue.cancel()
                 state.controllerFeedback = Copy.gap
                 Log.warn("receiver rejected=sequence")
             }
-            return true
+            return result.consume
         }
         state.controllerFeedback = "\(Copy.trial) \(slot)　" + Copy.pending
         Log.info("receiver slot=\(slot) received=1")

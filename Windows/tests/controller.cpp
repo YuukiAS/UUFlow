@@ -12,7 +12,8 @@ static void check(bool ok, const char* why) { if (!ok) throw std::runtime_error(
 int32_t uf_focused() { return focused; }
 static bool injected = false;
 int32_t uf_injected() { return injected; }
-int32_t uf_down(int32_t vk) { return injected && vk == 160; }
+static int localHold;
+int32_t uf_down(int32_t vk) { return (injected && vk == 160) || vk == localHold; }
 int32_t uf_send_until(const int32_t* data, int32_t size, uint64_t deadline) {
     check(deadline > tick && deadline <= tick + 400, "request deadline");
     check(focused && size == 8, "bad post");
@@ -130,6 +131,14 @@ int main(int argc, char** argv) try {
     accept = false;
     check(fail.process(UF_KEY, 9, 1) && !fail.process(UF_REFRESH), "drain missing");
     check(!remote && reason == 3 && fail.process(UF_KEY, 9, 3), "repeat leak");
+    tick += 5001;
+    check(fail.process(UF_KEY, 9, 3) && !fail.process(UF_REFRESH), "stopped on held Tab");
+    tick += 4999;
+    check(!fail.process(UF_REFRESH), "lost release timeout too early");
+    ++tick;
+    localHold = 83;
+    check(fail.process(UF_REFRESH), "unbounded drain");
+    localHold = 0;
     check(fail.process(UF_KEY, 9, 0) && fail.process(UF_REFRESH) && sends == 5, "failure retried");
     Controller timeout(probe, "1234", "demo");
     tick += 300000;

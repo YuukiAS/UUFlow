@@ -6,30 +6,28 @@ struct KeyboardPolicyRow: View {
     let intents: any AppIntents
 
     var body: some View {
-        if state.policyPending {
-            Text(KeyboardText.waiting)
-        } else if state.keyboardLink == .legacy {
+        if state.keyboardLink == .legacy {
             Text(KeyboardText.update)
-        } else if state.keyboardLink == .automatic || state.keyboardLink == .manual {
-            let linked = state.keyboardLink == .automatic
+        } else if let action = state.policy.action {
+            let linked = !action.enabling
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     if state.connection == .idle {
                         Text(linked && state.helperClosed ? KeyboardText.linked : state.keyboardResult)
                     }
-                    Text(linked ? KeyboardText.stops : KeyboardText.policy)
+                    Text(state.policyPending ? KeyboardText.waiting : linked ? KeyboardText.stops : KeyboardText.policy)
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button(linked ? KeyboardText.stop : KeyboardText.enable) { intents.setKeyboardLink(!linked) }
+                Button(linked ? KeyboardText.stop : KeyboardText.enable) { intents.setKeyboardLink(action) }
                     .disabled(state.receivingTrial)
                     .fixedSize()
             }
+        } else {
+            if state.connection == .idle { Text(state.keyboardResult) }
+            if state.policyPending { Text(KeyboardText.waiting) }
         }
-        if state.connection == .idle && state.keyboardLink == .unknown && !state.policyPending {
-            Text(state.keyboardResult)
-        }
-        if state.policyFailed { Text(KeyboardText.failed) }
+        if state.policyFailed && !state.awaitingRelease { Text(KeyboardText.failed) }
     }
 }
 
@@ -68,7 +66,7 @@ struct SessionSummary: View {
                 }
             }
             .pickerStyle(.segmented)
-            .disabled(!state.keyboard.active)
+            .disabled(!state.keyboard.active || state.awaitingRelease && state.keyboardLink == .manual)
             .controlSize(textSize.isAccessibilitySize ? .large : .regular)
             .frame(minHeight: 26)
             if state.keyboard.unknown { Text(KeyboardText.choose) }

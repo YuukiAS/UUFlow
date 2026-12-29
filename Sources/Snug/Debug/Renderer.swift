@@ -78,9 +78,9 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func addScreen(orientation: Orientation, device: DeviceChoice, name: String) {}
     func removeScreen(_ id: ScreenID) {}
     var onSelect: ((KeyboardMode?) -> Void)?
-    var onLink: ((Bool) -> Void)?
+    var onLink: ((KeyboardPolicy.Action) -> Void)?
     func selectKeyboard(_ mode: KeyboardMode?) { onSelect?(mode) }
-    func setKeyboardLink(_ enabled: Bool) { onLink?(enabled) }
+    func setKeyboardLink(_ action: KeyboardPolicy.Action) { onLink?(action) }
     func saveRule(_ binding: ControllerBinding) -> Bool { true }
     func setScreenDevice(_ id: ScreenID, _ device: DeviceChoice) {}
     func renameScreen(_ id: ScreenID, _ name: String) {}

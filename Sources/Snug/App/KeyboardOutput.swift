@@ -8,6 +8,7 @@ struct KeyboardOutput {
     private let helper: URL
     private var revoked = false
     private(set) var link = KeyboardLink.unknown
+    private(set) var permission: KeyboardPolicy.Action?
     private(set) var closed = false
     private(set) var writeFailed = false
 
@@ -24,6 +25,7 @@ struct KeyboardOutput {
         let installed = FileManager.default.fileExists(atPath: helper.path)
         let data = installed ? try? Data(contentsOf: report) : nil
         link = data.map { KeyboardLink.read($0, now: now) } ?? .unknown
+        permission = data.flatMap { KeyboardLink.action($0, now: now) }
         closed = data.map { KeyboardLink.idleClosed($0, now: now) } ?? false
         do {
             try publisher.publish(keyboard, now: now)
@@ -40,11 +42,11 @@ struct KeyboardOutput {
     }
 
     /// 固定程序和参数，不通过 shell。CLI 自己核对同一次选择的执行回报。
-    static func select(_ enabled: Bool) async -> Bool {
+    static func select(_ action: KeyboardPolicy.Action) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             let job = Process()
             job.executableURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/uu-keyboard")
-            job.arguments = [enabled ? "auto" : "off"]
+            job.arguments = action.arguments
             job.standardInput = FileHandle.nullDevice
             job.standardOutput = FileHandle.nullDevice
             job.standardError = FileHandle.nullDevice

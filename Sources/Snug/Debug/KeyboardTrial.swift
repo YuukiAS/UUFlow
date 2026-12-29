@@ -21,8 +21,10 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
         state.keyboardService = .disconnected
         state.connection = .connected
         state.keyboard.observe(active: true, names: [Self.device], platform: .windows, bindings: [])
-        intents.onLink = { [weak self] value in
-            guard let self else { return }
+        state.policy.observe(link: .manual, service: .disconnected, permission: .enable(from: "off", since: 0))
+        intents.onLink = { [weak self] action in
+            guard let self, action == state.policy.action else { return }
+            let value = action.enabling
             state.keyboardLink = value ? .automatic : .manual
             state.helperClosed = !value
             update()
@@ -37,6 +39,7 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
         do {
             try publisher.publish(state.keyboard, now: Date())
             state.keyboardService = state.keyboardLink == .automatic ? .applied : .disconnected
+            state.policy.observe(link: state.keyboardLink, service: state.keyboardService, permission: state.keyboardLink == .manual ? .enable(from: "off", since: 0) : .stop(since: 1))
         } catch {
             state.keyboardService = .unavailable
         }
@@ -71,7 +74,7 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
                 guard trial.state.selectionHint == KeyboardText.planOnly else { return 5 }
                 trial.state.keyboardService = .unavailable
                 guard trial.state.selectionHint == KeyboardText.pendingPlan else { return 6 }
-                trial.intents.setKeyboardLink(true)
+                trial.intents.setKeyboardLink(.enable(from: "off", since: 0))
                 for mode: KeyboardMode? in [.windows, .mac, .off, nil] {
                     trial.intents.selectKeyboard(mode)
                     host.layoutSubtreeIfNeeded()
@@ -92,7 +95,7 @@ final class KeyboardTrial: NSObject, NSWindowDelegate {
                 trial.state.keyboard.observe(active: true, names: [device], platform: .windows, bindings: [])
                 trial.state.keyboard.observe(active: true, names: ["另一台电脑"], platform: .windows, bindings: [])
                 guard trial.state.keyboard.selection == nil, trial.state.keyboard.mode == .windows else { return 4 }
-                trial.intents.setKeyboardLink(false)
+                trial.intents.setKeyboardLink(.stop(since: 1))
                 guard trial.state.helperClosed, trial.state.keyboardService == .disconnected else { return 1 }
                 print("trial: isolated window, 4 selections, pause, manual resume, handover, enable/disable passed")
             } else {

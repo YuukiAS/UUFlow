@@ -269,23 +269,21 @@ final class AppController: Sendable {
         state.update(\.remoteName, session.owner?.displayName)
     }
 
-    func setKeyboardLink(_ enabled: Bool) {
-        guard !preview, !receivingTrial, !state.policyPending, !state.quitting else { return }
+    func setKeyboardLink(_ action: KeyboardPolicy.Action) {
+        guard !preview, !receivingTrial, !state.quitting else { return }
         refreshKeyboard()
-        requestedLink = enabled
-        guard state.keyboardLink == (enabled ? .manual : .automatic), !enabled || !keyboardOutput.writeFailed else {
-            reconcileLink()
+        guard !action.enabling || !keyboardOutput.writeFailed,
+              let request = state.policy.begin(action) else {
+            if !state.policyPending { state.policyFailed = true }
             return
         }
-        state.policyPending = true
+        requestedLink = action.enabling
         state.policyFailed = false
         Task {
-            let ok = await KeyboardOutput.select(enabled)
-            guard !state.quitting else { return }
+            let ok = await KeyboardOutput.select(action)
+            guard !state.quitting, state.policy.finish(request) else { return }
             refreshKeyboard()
-            state.policyPending = false
             if !ok { Log.warn("键盘助手未返回成功，继续核对实际状态") }
-            reconcileLink()
         }
     }
 
@@ -313,6 +311,9 @@ final class AppController: Sendable {
         state.update(\.keyboardService, keyboardOutput.update(keyboard, now: clock))
         receiver?.keyboardChanged(previous)
         state.update(\.keyboardLink, keyboardOutput.link)
+        var policy = state.policy
+        policy.observe(link: keyboardOutput.link, service: state.keyboardService, permission: keyboardOutput.permission)
+        state.update(\.policy, policy)
         state.update(\.helperClosed, keyboardOutput.closed && (!keyboard.active || keyboardOutput.link == .manual))
         reconcileLink()
     }

@@ -21,6 +21,8 @@ enum KeyboardText {
     static let paused = "本次选档已暂停"
     static let pauseHint = "连接恢复并确认后，可重新选择键盘模式。"
     static let releaseHint = "请先松开按键，待连接确认后再选档。"
+    static let handoffHint = "请松开整组按键，等待键盘助手确认。"
+    static let automaticHint = "自动按控制端规则选档，手动选择仅本次有效。"
     static let plan = "键盘计划"
     static let planOnly = "仅记录本次选择。键盘助手接入后才能执行。"
     static let pendingPlan = "已选模式仅对本次有效，实际键位尚未确认。"
@@ -67,15 +69,18 @@ enum KeyboardText {
 }
 
 extension AppState {
+    var awaitingRelease: Bool { keyboardService == .releasing || keyboardService == .releaseUnknown }
+
     var selectionHint: String {
+        if awaitingRelease { return keyboard.active ? KeyboardText.handoffHint : KeyboardText.releaseHint }
         if !keyboard.active {
-            return keyboardService == .releasing || keyboardService == .releaseUnknown
-                ? KeyboardText.releaseHint : KeyboardText.pauseHint
+            return KeyboardText.pauseHint
         }
         switch keyboardService {
         case .missing, .disconnected: return KeyboardText.planOnly
         case .unavailable: return KeyboardText.pendingPlan
-        case .applied, .releasing, .releaseUnknown: return KeyboardText.duration
+        case .applied, .releasing, .releaseUnknown:
+            return keyboard.selection == nil ? KeyboardText.automaticHint : KeyboardText.duration
         }
     }
 

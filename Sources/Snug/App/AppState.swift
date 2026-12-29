@@ -21,7 +21,8 @@ final class AppState {
     var receivingTrial = false
     var controllerFeedback: String?
     var keyboardLink = KeyboardLink.unknown
-    var policyPending = false
+    var policy = KeyboardPolicy()
+    var policyPending: Bool { policy.pending }
     var policyFailed = false
     var helperClosed = false
     var keyboardService = KeyboardService.missing
@@ -148,8 +149,7 @@ protocol AppIntents: AnyObject, Sendable {
     func setScreenEnabled(_ id: ScreenID, _ on: Bool)
     func addScreen(orientation: Orientation, device: DeviceChoice, name: String)
     func removeScreen(_ id: ScreenID)
-    /// UU 实际读到的控制端名称绑定到一块屏；nil 表示旁路
-    func setKeyboardLink(_ enabled: Bool)
+    func setKeyboardLink(_ action: KeyboardPolicy.Action)
     func selectKeyboard(_ mode: KeyboardMode?)
     func saveRule(_ binding: ControllerBinding) -> Bool
     /// 换型号：屏在就马上换成它的比例

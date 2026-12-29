@@ -93,6 +93,7 @@ enum RenderSamples {
                 s.keyboardLink = .automatic
                 s.policyFailed = true
                 s.keyboardService = .unavailable
+                s.policy.observe(link: s.keyboardLink, service: s.keyboardService, permission: s.keyboardLink == .manual ? .enable(from: "off", since: 0) : .stop(since: 1))
                 return AnyView(ScreensPage(state: s, intents: stub, navigation: stub).environment(\.dynamicTypeSize, .accessibility2))
             },
             page("settings-keyboard-enroll") { $0.keyboardLink = .manual; $0.keyboardService = .disconnected },
@@ -112,7 +113,13 @@ enum RenderSamples {
             },
             page("settings-keyboard-releasing") { s in
                 connected(s)
+                s.keyboardLink = .automatic
                 s.keyboardService = .releasing
+            },
+            page("settings-keyboard-stopping") { s in
+                connected(s)
+                s.keyboardLink = .manual
+                s.keyboardService = .releaseUnknown
             },
             page("settings-keyboard-paused", dark: true) { s in
                 connected(s)
@@ -125,7 +132,12 @@ enum RenderSamples {
                 s.desks.desks[.phone]?.desktop = true
             },
             page("settings-keyboard-legacy") { $0.keyboardLink = .legacy },
-            page("settings-keyboard-wait", dark: true) { $0.policyPending = true },
+            page("settings-keyboard-wait", dark: true) { s in
+                s.policy.observe(link: .manual, service: .disconnected, permission: .enable(from: "off", since: 0))
+                _ = s.policy.begin(.enable(from: "off", since: 0))
+                s.keyboardLink = .automatic
+                s.keyboardService = .releasing
+            },
             page("settings-keyboard-held") { s in
                 connected(s)
                 s.controllers = []
@@ -228,6 +240,7 @@ enum RenderSamples {
         RenderSample(name: name, dark: dark) {
             let s = sampleState()
             configure(s)
+            s.policy.observe(link: s.keyboardLink, service: s.keyboardService, permission: s.keyboardLink == .manual ? .enable(from: "off", since: 0) : .stop(since: 1))
             return switch tab {
             case .screens: AnyView(ScreensPage(state: s, intents: stub, navigation: stub))
             case .touch: AnyView(TouchPage(state: s, intents: stub))

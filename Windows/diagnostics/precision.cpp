@@ -128,8 +128,8 @@ struct Device {
 Device padState{};
 unsigned counts[5]{}, unsupported, reports, frames, four, invalid;
 HWND foreground{};
-void reset() {
-    padState.gesture.cancel();
+void reset(unsigned reported = 0) {
+    padState.gesture.interrupt(invalid, reported);
     padState.remaining = 0;
 }
 
@@ -145,6 +145,7 @@ void sample(HRAWINPUT input) {
     auto& hid = raw->data.hid;
     if (!hid.dwSizeHid || !hid.dwCount || hid.dwCount > (received - header) / hid.dwSizeHid) { ++invalid; reset(); return; }
     if (source != padState.handle || (!padState.ready && GetTickCount64() - padState.inspected >= 2000)) {
+        reset();
         padState = {};
         padState.handle = source;
         padState.ready = padState.inspect();
@@ -159,7 +160,8 @@ void sample(HRAWINPUT input) {
     for (DWORD i = 0; i < hid.dwCount; ++i) {
         Report p{};
         auto packet = reinterpret_cast<char*>(hid.bRawData + i * hid.dwSizeHid);
-        if (!padState.decode(packet, hid.dwSizeHid, p)) { reset(); ++invalid; continue; }
+        if (!padState.decode(packet, hid.dwSizeHid, p)) { reset(p.total); ++invalid; continue; }
+        if (p.total && padState.gesture.pending()) padState.gesture.interrupt(invalid);
         ++reports;
         if (p.total >= 4) ++four;
         auto dir = padState.gesture.read(p, reinterpret_cast<std::uintptr_t>(source),
@@ -178,7 +180,7 @@ DWORD WINAPI deadline(void*) {
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_INPUT) sample(reinterpret_cast<HRAWINPUT>(l));
-    if (message == WM_INPUT_DEVICE_CHANGE) padState = {};
+    if (message == WM_INPUT_DEVICE_CHANGE && reinterpret_cast<HANDLE>(l) == padState.handle) { reset(); padState = {}; }
     if (message == WM_TIMER && GetForegroundWindow() != foreground) reset();
     return DefWindowProcW(window, message, w, l);
 }
@@ -207,6 +209,7 @@ int main(int argc, char** argv) {
         if (result <= 0) { status = 7; break; }
         DispatchMessageW(&msg);
     }
+    reset();
     if (timer) KillTimer(window, timer);
     device = {digitizer, pad, RIDEV_REMOVE, nullptr};
     if (!RegisterRawInputDevices(&device, 1, sizeof(device))) status = 8;

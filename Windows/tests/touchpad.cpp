@@ -98,6 +98,38 @@ int main() {
     four.read(frame(4, 0, 0), 1, 1, 82, 5);
     four.read(frame(5, 1800, 0), 1, 1, 122, 5);
     CHECK(four.read(frame(6, 1800, 0, 3, false), 1, 1, 162, 5) == Direction::none);
+    for (int fault : {0, 1, 2}) {
+        auto held = armed();
+        held.read(frame(2, 0, 0, 4), 1, 1, 10, 5);
+        auto damaged = frame(3, 0, 0, 4);
+        if (fault == 0) damaged.contacts[3].confidence = false;
+        if (fault == 1) damaged.contacts[3].id = 0;
+        if (fault == 2) damaged.contacts[0].x = -1;
+        held.read(damaged, 1, 1, 30, 5);
+        CHECK(!held.accepted);
+        auto lastOnly = frame(4, 0, 0, 1, false);
+        lastOnly.contacts[0].id = 3;
+        held.read(lastOnly, 1, 1, 50, 5);
+        held.read(frame(5, 0, 0), 1, 1, 70, 5);
+        held.read(frame(6, 1800, 0), 1, 1, 90, 5);
+        CHECK(held.read(frame(7, 1800, 0, 3, false), 1, 1, 110, 5) == Direction::none);
+        held.read(frame(8, 0, 0, 4, false), 1, 1, 130, 5);
+        held.read(frame(9, 0, 0), 1, 1, 150, 5);
+        held.read(frame(10, 1800, 0), 1, 1, 170, 5);
+        CHECK(held.read(frame(11, 1800, 0, 3, false), 1, 1, 190, 5) == Direction::right);
+    }
+    for (unsigned slots : {1u, 2u, 3u}) {
+        auto interrupted = armed();
+        auto partial = frame(2, 0, 0, 4);
+        partial.used = slots;
+        interrupted.read(partial, 1, 1, 20, 5);
+        CHECK(interrupted.pending());
+        unsigned invalid = 0;
+        interrupted.interrupt(invalid);
+        CHECK(!interrupted.pending() && invalid == 1);
+        interrupted.interrupt(invalid);
+        CHECK(invalid == 1);
+    }
     auto reverse = armed();
     reverse.read(frame(2, 0, 0), 1, 1, 2, 5);
     reverse.read(frame(3, 1800, 0), 1, 1, 42, 5);
@@ -136,6 +168,53 @@ int main() {
         missing.read(frame(5, 0, 0), 1, 1, 82, 5);
         missing.read(frame(6, 1800, 0), 1, 1, 122, 5);
         CHECK(missing.read(frame(7, 1800, 0, 3, false), 1, 1, 162, 5) == Direction::none);
+    }
+    for (int mode : {0, 1, 2, 3, 4}) {
+        auto held = armed();
+        auto firstFour = frame(2, 0, 0, 4);
+        if (mode == 1) firstFour.contacts[3].confidence = false;
+        if (mode == 2) firstFour.used = 3;
+        if (mode == 3) firstFour.contacts[3].id = 0;
+        if (mode == 4) firstFour.contacts[0].x = -1;
+        held.read(firstFour, 1, 1, 2, 5);
+        unsigned invalid = 0;
+        if (mode == 2) held.interrupt(invalid);
+        for (unsigned t : {42u, 120u, 200u}) held.read(incomplete, 1, 1, t, 5);
+        held.read(frame(5, 0, 0), 1, 1, 220, 5);
+        held.read(frame(6, 1800, 0), 1, 1, 240, 5);
+        CHECK(held.read(frame(7, 1800, 0, 3, false), 1, 1, 260, 5) == Direction::none);
+        held.read(frame(8, 0, 0, 4, false), 1, 1, 280, 5);
+        held.read(frame(9, 0, 0), 1, 1, 300, 5);
+        held.read(frame(10, 1800, 0), 1, 1, 320, 5);
+        CHECK(held.read(frame(11, 1800, 0, 3, false), 1, 1, 340, 5) == Direction::right);
+    }
+    for (unsigned gap : {151u, 220u, 2000u}) {
+        auto waiting = armed();
+        waiting.read(frame(2, 0, 0, 4), 1, 1, 2, 5);
+        waiting.read(incomplete, 1, 1, 2 + gap, 5);
+        waiting.read(frame(4, 0, 0), 1, 1, 20 + gap, 5);
+        waiting.read(frame(5, 1800, 0), 1, 1, 40 + gap, 5);
+        CHECK(waiting.read(frame(6, 1800, 0, 3, false), 1, 1, 60 + gap, 5) == Direction::none);
+        waiting.read(frame(7, 0, 0), 1, 1, 80 + gap, 5);
+        waiting.read(frame(8, 1800, 0), 1, 1, 100 + gap, 5);
+        CHECK(waiting.read(frame(9, 1800, 0, 3, false), 1, 1, 120 + gap, 5) == Direction::right);
+    }
+    for (unsigned firstScan : {3000u, 200u, 400u}) {
+        auto early = armed();
+        unsigned invalid = 0;
+        const auto damaged = frame(firstScan, 0, 0, 4);
+        if (firstScan == 400) early.interrupt(invalid, damaged.total); // 已读出触点数，随后坐标解码失败
+        else early.read(damaged, 1, 1, 2, 5);
+        auto tail = incomplete;
+        tail.scan = firstScan + 200;
+        early.read(tail, 1, 1, 10, 5);
+        early.read(frame(firstScan + 400, 0, 0), 1, 1, 30, 5);
+        early.read(frame(firstScan + 600, 1800, 0), 1, 1, 50, 5);
+        CHECK(early.read(frame(firstScan + 800, 1800, 0, 3, false), 1, 1, 70, 5) == Direction::none);
+        early.read(frame(firstScan + 1000, 0, 0, 4, false), 1, 1, 90, 5);
+        early.read(frame(firstScan + 1200, 0, 0), 1, 1, 110, 5);
+        early.read(frame(firstScan + 1400, 1800, 0), 1, 1, 130, 5);
+        CHECK(early.read(frame(firstScan + 1600, 1800, 0, 3, false), 1, 1, 150, 5) == Direction::right);
     }
     for (unsigned jump : {1u, 400u}) {
         Gesture last;

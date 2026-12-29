@@ -7,19 +7,21 @@ public enum KeyboardService: Equatable, Sendable {
     private struct Report: Decodable {
         let source: String
         let selection_updated_at: TimeInterval?
+        let request_id: UUID?
         let checked_at: TimeInterval
         let applied: Bool
         let mode: String
     }
 
     public static func read(_ data: Data?, installed: Bool, mode: KeyboardMode,
-                            changedAt: TimeInterval?, now: Date) -> Self {
+                            changedAt: TimeInterval?, now: Date, requestID: UUID? = nil) -> Self {
         guard installed else { return .missing }
         guard let data, let report = try? JSONDecoder().decode(Report.self, from: data),
               (0...5).contains(now.timeIntervalSince1970 - report.checked_at), report.applied
         else { return .unavailable }
         if report.source == "manual_keeper" { return .disconnected }
-        guard report.source == "uuflow", let changedAt, report.selection_updated_at == changedAt,
+        guard report.source == "uuflow", requestID == nil || requestID == report.request_id,
+              let changedAt, report.selection_updated_at == changedAt,
               report.checked_at >= changedAt, report.mode == mode.rawValue else { return .unavailable }
         return .applied
     }

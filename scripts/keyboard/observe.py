@@ -29,12 +29,16 @@ def sample(auto, aliases, boot, now):
             return "unconfirmed", None
         report = auto.current_report(selection)
         if (not report or type(report.get("uuflow_schema")) is not int
-                or report["uuflow_schema"] != 1 or not report["applied"]
+                or report["uuflow_schema"] != 2 or not report["applied"]
                 or report.get("reason") != "applied"):
             return "pending", None
         stamp = selection["updated_at"]
         active = selection["reason"] == "active"
         if (not isinstance(state, dict) or state.get("changed_at") != stamp
+                or state.get("schema_version") != 2 or not state.get("request_id")
+                or type(state.get("request_order")) is not int
+                or state.get("request_id") != report.get("request_id")
+                or state.get("request_order") != selection.get("request_order")
                 or state.get("episode_active") is not active or state.get("held") is not False
                 or state.get("effective_mode") != selection["mode"]
                 or state != read_state(auto) or selection != auto.resolve_selection(boot, now)):
@@ -42,13 +46,13 @@ def sample(auto, aliases, boot, now):
         if stamp < auto.boot_time():
             return "unconfirmed", None
         if not active and state.get("controller_name") is None:
-            return "ended", stamp
+            return "ended", state["request_order"]
         if not active or not isinstance(state.get("controller_name"), str):
             return "unexpected", None
         alias = aliases.get(state["controller_name"])
         if alias not in EXPECTED or EXPECTED[alias] != selection["mode"]:
             return "unexpected", None
-        return alias, stamp
+        return alias, state["request_order"]
     except (OSError, ValueError, KeyError, RecursionError):
         return "unavailable", None
 

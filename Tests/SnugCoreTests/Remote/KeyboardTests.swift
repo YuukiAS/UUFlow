@@ -105,13 +105,16 @@ struct KeyboardTests {
         try FileManager.default.removeItem(at: dir)
         #expect(try writer.publish(k, now: t))
         #expect(try !writer.publish(k, now: t.addingTimeInterval(4.99)))
+        #expect(!writer.expired(at: t.addingTimeInterval(19.999)))
+        #expect(writer.expired(at: t.addingTimeInterval(20)))
         #expect(try writer.publish(k, now: t.addingTimeInterval(5)))
         k.select(.mac)
         #expect(try writer.publish(k, now: t.addingTimeInterval(6)))
         let obj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         #expect(obj["effective_mode"] as? String == "mac")
         #expect(obj["updated_at"] as? Double == 1800000006)
-        #expect(obj["schema_version"] as? Int == 1)
+        #expect(obj["schema_version"] as? Int == 2)
+        #expect((obj["request_order"] as? UInt64 ?? 0) > 0)
         #expect(try writer.publish(SessionKeyboard(), now: t.addingTimeInterval(7)))
         #expect(try !writer.publish(SessionKeyboard(), now: t.addingTimeInterval(30)))
         let closed = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
@@ -135,6 +138,37 @@ struct KeyboardTests {
         #expect(KeyboardService.read(nil, installed: false, mode: .off, changedAt: nil, now: now) == .missing)
         let manual = Data(#"{"source":"manual_keeper","applied":true,"mode":"mac","checked_at":199}"#.utf8)
         #expect(KeyboardService.read(manual, installed: true, mode: .mac, changedAt: 199, now: now) == .disconnected)
+    }
+
+    @Test func sameTimeDifferentRequest() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var writer = KeyboardPublisher(url: file)
+        var k = SessionKeyboard()
+        let t = Date(timeIntervalSince1970: 200)
+        func write(_ name: String) throws -> String? {
+            k.observe(active: true, names: name.isEmpty ? [] : [name], bindings: rules)
+            try writer.publish(k, now: t)
+            let obj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            return obj["request_id"] as? String
+        }
+        let first = try write("A")
+        #expect(first != nil)
+        #expect(try write("") == first)
+        _ = try write("B")
+        #expect(try write("A") != first)
+        func check(_ id: String) -> KeyboardService {
+            let report = Data("""
+            {"source":"uuflow","request_id":"\(id)","selection_updated_at":200,"applied":true,"mode":"windows","checked_at":200}
+            """.utf8)
+            return KeyboardService.read(report, installed: true, mode: .windows, changedAt: 200,
+                                        now: t, requestID: writer.requestID)
+        }
+        #expect(check(try #require(first)) == .unavailable)
+        #expect(check(try #require(writer.requestID).uuidString) == .applied)
+        let previous = writer.requestID
+        try writer.publish(k, now: t.addingTimeInterval(20))
+        #expect(writer.requestID != previous)
     }
 
     @Test func exactNames() throws {

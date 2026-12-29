@@ -9,7 +9,8 @@ var writer = KeyboardPublisher(url:out.appendingPathComponent("state.json"))
 let cases: [(String, Double, [String], Bool)] = [
  ("windows",0,["A"],true), ("held",1,[],true), ("again",2,["A"],true),
  ("heartbeat",7,["A"],true), ("newWindows",8,["C"],true), ("mac",9,["B"],true),
- ("return",10,["A"],true), ("ended",11,[],false), ("mobile",12,["D"],true),
+ ("return",10,["A"],true), ("sameMac",10,["B"],true), ("samePC",10,["A"],true),
+ ("backClock",8,["B"],true), ("afterClock",9,["A"],true), ("ended",11,[],false), ("mobile",12,["D"],true),
  ("online",13,["A"],true), ("expired",33,["A"],true), ("resumed",34,["A"],true),
  ("tablet",35,["D"],true), ("phone",36,["E"],true), ("back",37,["A"],true), ("closed",38,[],false)]
 var previous: Data?
@@ -24,8 +25,10 @@ for (tag, offset, names, active) in cases {
         print(tag, k.mode.rawValue, k.held, when.timeIntervalSince1970)
     } else {
         let data = try Data(contentsOf: out.appendingPathComponent(tag+".report.json"))
+        let issued = try JSONSerialization.jsonObject(with: Data(contentsOf: out.appendingPathComponent(tag+".json"))) as? [String: Any]
+        guard let raw = issued?["request_id"] as? String, let request = UUID(uuidString: raw) else { exit(1) }
         func check(_ data:Data,_ delta:Double)->KeyboardService {
-            KeyboardService.read(data, installed:true,mode:k.mode,changedAt:writer.changedAt,now:when.addingTimeInterval(delta))
+            KeyboardService.read(data, installed:true,mode:k.mode,changedAt:writer.changedAt,now:when.addingTimeInterval(delta),requestID:request)
         }
         let expected:KeyboardService = tag == "expired" ? .unavailable : .applied
         let current = check(data,0)

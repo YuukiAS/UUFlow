@@ -32,9 +32,9 @@ public enum KeyboardLink: Equatable, Sendable {
         guard let report = try? JSONDecoder().decode(Policy.self, from: data),
               report.state_reason != "keeper_failure", (0...5).contains(now.timeIntervalSince1970 - report.checked_at) else { return .unknown }
         switch (report.uuflow_schema, report.source) {
-        case (nil, "manual_keeper"): return .legacy
-        case (1, "manual_keeper"): return .manual
-        case (1, "uuflow"): return .automatic
+        case (nil, "manual_keeper"), (1, "manual_keeper"), (1, "uuflow"): return .legacy
+        case (2, "manual_keeper"): return .manual
+        case (2, "uuflow"): return .automatic
         default: return .unknown
         }
     }

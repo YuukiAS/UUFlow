@@ -11,13 +11,15 @@ import observe
 from observe import sample
 assert Path(auto.__file__).resolve()==(src/'auto.py').resolve()
 cases=[line.split() for line in (root/'frames.txt').read_text().splitlines()]
-assert len(cases)==16
+assert len(cases)==20
 assert [row[0] for row in cases][-5:]==['resumed','tablet','phone','back','closed']
 out=root/'wire'
 aliases={'A':'pc','D':'tablet','E':'phone'}
 calls=[]
 state=[False,0]
-def switch(mode):
+def switch(mode, confirm=None):
+    if confirm:
+        assert confirm()
     calls.append(mode)
     state[:]=[mode in ('windows','mac'),state[1]+1]
 i=0
@@ -32,19 +34,24 @@ def done(_):
     data=(out/'status.json').read_bytes()
     report=json.loads(data)
     assert 'controller_name' not in report
+    wire=json.loads(auto.UUFLOW.read_bytes())
+    assert auto.UUFLOW.name==tag+'.json'
+    assert auto.STATE.name=='wire'
+    assert wire['schema_version']==2 and wire['request_order']>0
+    assert report['uuflow_schema']==2 and report['request_id']==wire['request_id']
     assert auto.matches(report,auto.resolve_selection('TEST',now),now),tag
     mode='off' if tag=='expired' else cases[i][1]
     assert report['mode']==mode and report['applied'],tag
     assert (report['state_reason']=='held')==(tag=='held'),tag
     expected={'resumed':'pc','tablet':'tablet','phone':'phone','back':'pc','closed':'ended'}
-    if tag in expected:
-        # 同一请求过期后恢复时只更新心跳，不能按恢复时间虚构一次换手。
-        request=now-21 if tag=='resumed' else now
-        assert sample(auto,aliases,'TEST',now)==(expected[tag],request),tag
+    if tag in expected or tag in ('samePC', 'afterClock'):
+        assert sample(auto,aliases,'TEST',now)==(expected.get(tag,'pc'),wire['request_order']),tag
+    if tag in ('samePC','sameMac','afterClock','backClock'):
+        assert wire['request_order']>json.loads((out/(cases[i-1][0]+'.json')).read_bytes())['request_order']
     if tag in ('held','expired','mac'):
         assert sample(auto,aliases,'TEST',now)[0] not in ('pc','tablet','phone','ended'),tag
     if tag in ('tablet','phone'):
-        assert len(calls)==8 and calls[-1]=='off',tag
+        assert len(calls)==12 and calls[-1]=='off',tag
     if tag=='phone':
         previous=json.loads((out/'tablet.report.json').read_bytes())
         assert previous['mode']==report['mode']=='off'
@@ -67,6 +74,7 @@ def done(_):
     i+=1
     if i==len(cases):raise Finished()
     step()
+assert auto.UUFLOW.name=='uu-keyboard-state-v2.json'
 with ExitStack() as stack:
     for attr,val in dict(STATE=out,SELECTION=out/'manual-state.json',UUFLOW=out/'state.json',
                          boot_identity=lambda:'TEST', boot_time=lambda:1, snapshot=lambda:tuple(state),
@@ -89,7 +97,7 @@ with ExitStack() as stack:
     with patch.object(auto.time,'time',lambda:now),patch.object(auto.time,'sleep',done):
         try:auto.keeper()
         except Finished:pass
-assert calls==['windows','mac','windows','off','windows','off','windows','off','windows','off'],calls
+assert calls==['windows','mac','windows','mac','windows','mac','windows','off','windows','off','windows','off','windows','off'],calls
 print('switches',calls)
 
 # 合成恢复、同档换手和乱序输入，直接核对观察程序的脱敏输出。

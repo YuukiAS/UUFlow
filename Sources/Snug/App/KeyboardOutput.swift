@@ -11,10 +11,12 @@ struct KeyboardOutput {
     private(set) var writeFailed = false
 
     init(paths: SnugPaths) {
-        publisher = KeyboardPublisher(url: paths.dataDirectory.appendingPathComponent("uu-keyboard-state.json"))
+        publisher = KeyboardPublisher(url: paths.dataDirectory.appendingPathComponent("uu-keyboard-state-v2.json"))
         report = paths.dataDirectory.deletingLastPathComponent().appendingPathComponent("UU Keyboard Auto/status.json")
         helper = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/lib/uu-keyboard/auto.py")
     }
+
+    func expired(at now: Date) -> Bool { publisher.expired(at: now) }
 
     mutating func update(_ keyboard: SessionKeyboard, now: Date) -> KeyboardService {
         // 即使自己的请求写不出去，也要保留独立的停用入口。
@@ -31,7 +33,8 @@ struct KeyboardOutput {
             return .unavailable
         }
         guard installed else { return .missing }
-        return KeyboardService.read(data, installed: true, mode: keyboard.mode, changedAt: publisher.changedAt, now: now)
+        return KeyboardService.read(data, installed: true, mode: keyboard.mode, changedAt: publisher.changedAt,
+                                    now: now, requestID: publisher.requestID)
     }
 
     /// 固定程序和参数，不通过 shell。CLI 自己核对同一次选择的执行回报。

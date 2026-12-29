@@ -16,6 +16,7 @@ final class ScreenPanels {
     private let catalog: AppCatalog
     private let intents: (ScreenID) -> any TouchIntents
     private var panels: [ScreenID: ScreenWindows] = [:]
+    private var pages: [ScreenID: TouchPages] = [:]
 
     init(state: AppState, catalog: AppCatalog, intents: @escaping (ScreenID) -> any TouchIntents) {
         self.state = state
@@ -38,11 +39,15 @@ final class ScreenPanels {
 
     private func update() {
         let touch = Set(state.desks.desks.filter { $0.value.behavior.touch }.keys)
+        for page in pages.values { page.bind(state.desks.pickerGeneration) }
         for id in panels.keys where !touch.contains(id) {
             panels.removeValue(forKey: id)?.close()
         }
+        if !state.desks.suspended { pages = pages.filter { touch.contains($0.key) } }
         for id in touch where panels[id] == nil {
-            panels[id] = ScreenWindows(id: id, state: state, catalog: catalog, intents: intents(id))
+            let page = pages[id] ?? TouchPages()
+            pages[id] = page
+            panels[id] = ScreenWindows(id: id, state: state, catalog: catalog, intents: intents(id), pages: page)
         }
         if state.desks.desks.isEmpty { catalog.reset() }
     }
@@ -53,7 +58,7 @@ final class ScreenWindows {
     let id: ScreenID
     private let state: AppState
     private let catalog: AppCatalog
-    private let pages = TouchPages()
+    private let pages: TouchPages
     private let intents: any TouchIntents
     private var display: DisplayID?
     private var list: TouchPanel?
@@ -72,7 +77,8 @@ final class ScreenWindows {
     private var screenObserver: (any NSObjectProtocol)?
     private var closed = false
 
-    init(id: ScreenID, state: AppState, catalog: AppCatalog, intents: any TouchIntents) {
+    init(id: ScreenID, state: AppState, catalog: AppCatalog, intents: any TouchIntents, pages: TouchPages) {
+        self.pages = pages
         self.id = id
         self.state = state
         self.catalog = catalog
@@ -142,6 +148,7 @@ final class ScreenWindows {
 
     private func update() {
         guard !closed else { return }
+        pages.bind(state.desks.pickerGeneration)
         let panel = state.panel(id)
         if revision != state.workspaceRevision {
             revision = state.workspaceRevision
@@ -154,7 +161,8 @@ final class ScreenWindows {
         if state.desks.clearing || state.desks.suspended {
             cover()
             catalog.release(id.rawValue)
-            pages.close()
+            pages.suspend()
+            list?.acceptsKeys = false
             return
         }
         defer {
@@ -195,7 +203,8 @@ final class ScreenWindows {
             if state.streamedDisplay == display { WorkspaceClock.mark("串流屏幕匹配") }
         } else { list.orderOut(nil) }
         // 手机离开了就关掉搜索、型号页，交还键盘：不然在主屏上打的字会进到看不见的输入框
-        if !showList || !watching { pages.close() }
+        if showList && watching && state.desks.matchesStream(display) { pages.resume() }
+        else { pages.close() }
         // 手机离开了还在裁剪：取消回到缩略图，不然这块屏的手势翻译一直停着，手机上又看不到裁剪界面
         if !watching, screenshot?.isCropping == true {
             Log.info("手机离开了屏（\(id)），取消这块屏上的截图裁剪")
@@ -204,7 +213,7 @@ final class ScreenWindows {
         // 只在打开页面那一下拿键盘：之后用户点了别的窗口，不能每次状态一变就抢回来
         let entering = pages.active && !list.acceptsKeys
         list.acceptsKeys = pages.active
-        if entering { list.makeKey() }
+        if entering && pages.requestFocus { list.makeKey() }
         // 列表每轮要把所有 App 的窗口读一遍，还和搬窗口共用一条队：手机没在看这块屏就不为它刷
         if showList, watching {
             WorkspaceClock.mark("首页面板已显示")
@@ -359,7 +368,9 @@ final class ScreenWindows {
     private func tearDown(because reason: String, keepingMask: Bool = false) {
         if let display { Log.info("屏（\(id)）在 #\(display) 上的列表、小横条拆掉：\(reason)") }
         catalog.release(id.rawValue)
-        pages.close()
+        if state.desks.clearing || state.desks.desks[id]?.desktop == true { pages.close() }
+        else { pages.suspend() }
+        list?.acceptsKeys = false
         list?.orderOut(nil)
         homeBar?.orderOut(nil)
         overlay?.orderOut(nil)

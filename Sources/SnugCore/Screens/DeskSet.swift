@@ -23,6 +23,8 @@ public final class DeskSet {
         public fileprivate(set) var action: WindowAction?
         public var clearing = false
         public var suspended = false
+        /// 遮挡只作废操作。清场才丢弃同一逻辑屏上的搜索草稿。
+        public fileprivate(set) var pickerGeneration = 0
         /// 屏幕实际下线前，先从资源库撤下已不再需要的目标。
         public fileprivate(set) var retiring: Set<ScreenID> = []
         /// 暂时读不到屏号时，不能把已知的异屏状态改成可操作。
@@ -583,6 +585,7 @@ public final class DeskSet {
     }
 
     public func clearWorkspace() {
+        state.pickerGeneration += 1
         onWorkspaceChange?()
         env.leftBehind.forgetReturns()
         workspaceGeneration += 1
@@ -857,7 +860,7 @@ public final class DeskSet {
         } else {
             guard let opened = await apps.open(app) else {
                 Log.warn("打不开 \(app.name)（\(app.path ?? app.bundleID)）")
-                return desk.setNotice(.openFailed(app: app.name))
+                return desk.setNotice(.openFailed(app: app.name), retry: app)
             }
             pid = opened
         }
@@ -870,10 +873,10 @@ public final class DeskSet {
             await place(window, on: desk)
         case .appQuit:
             Log.warn("\(app.name) 打开后又退出了，没有窗口")
-            desk.setNotice(.openFailed(app: app.name))
+            desk.setNotice(.openFailed(app: app.name), retry: app)
         case .timedOut:
             Log.warn("\(app.name) 打开了，但 \(Int(wait))s 内没有可显示的窗口")
-            desk.setNotice(.noWindow(app: app.name))
+            desk.setNotice(.noWindow(app: app.name), retry: app)
         case .abandoned:
             Log.info("不要这块屏了，不再等 \(app.name) 的窗口")
         }

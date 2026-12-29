@@ -34,7 +34,8 @@ public final class Desk {
         /// 正在做的事，做完回到 nil
         public var work: Work?
         /// 要让用户知道的事，下一个动作开始时、或这次远程结束时清掉
-        public var notice: Notice?
+        public var notice: Notice? { didSet { retryApp = nil } }
+        public var retryApp: AppInfo?
         /// 屏上那个窗口的关闭按钮（铺好后读的）。在手机上点它不直接关，先放回原位再关（见 DeskSet.closePlaced）。
         /// 在问用户的窗口（挂着「要存储吗」）不给：那时按钮是灰的，点它是想答对话框
         public var closeButton: CloseButton?
@@ -42,6 +43,11 @@ public final class Desk {
         public init() {}
 
         public var display: DisplayID? { screen.display }
+
+        public var pickerWindows: [WindowInfo] {
+            guard let current = placed?.window else { return recent }
+            return [current] + recent.filter { $0.key != current.key }
+        }
 
         public func railWindows(limit: Int) -> [WindowInfo] {
             guard limit > 0 else { return [] }
@@ -330,7 +336,10 @@ public final class Desk {
 
     private func showWork() { state.work = running ?? queued.first?.work }
 
-    func setNotice(_ notice: Notice?) { state.notice = notice }
+    func setNotice(_ notice: Notice?, retry app: AppInfo? = nil) {
+        state.notice = notice
+        state.retryApp = app
+    }
     func showListNow() {
         cancelAutomaticSelection()
         hiddenSince = nil

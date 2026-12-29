@@ -19,7 +19,11 @@ final class AppCatalog {
     /// 字典序
     private(set) var installed: [InstalledApp]
     /// 第一次刷新完成前显示「正在读取」，不显示「没有」
-    private(set) var loaded: Bool
+    private(set) var progress = CatalogProgress()
+    var loaded: Bool { progress.windows == .ready }
+    @ObservationIgnored private var missingRoots: [String] = []
+    @ObservationIgnored private var index = InstallationIndex(priority: AppService.directories)
+    @ObservationIgnored private var unread = Set<Int32>()
     /// 每个窗口在哪块屏、露没露着（电脑屏的资源库标在每个窗口后面）。只在有人要时跟着刷新读
     private(set) var spots: [WindowKey: WindowSpot]
 
@@ -48,19 +52,20 @@ final class AppCatalog {
         self.windows = windows
         running = []
         installed = []
-        loaded = false
         spots = [:]
     }
 
     /// 渲染样例用：固定的内容，不刷新
-    init(sample running: [RunningApp], installed: [InstalledApp], spots: [WindowKey: WindowSpot] = [:], loaded: Bool = true) {
+    init(sample running: [RunningApp], installed: [InstalledApp], spots: [WindowKey: WindowSpot] = [:],
+         loaded: Bool = true, appStatus: CatalogProgress.Stage = .ready) {
         excluded = []
         apps = nil
         windows = nil
         self.running = running
         self.installed = AppList.sorted(installed, excluding: [])
-        self.loaded = loaded
         self.spots = spots
+        progress.windows = loaded ? .ready : .reading
+        progress.apps = appStatus
     }
 
     /// 露着资源库：busy 是这块屏正在放窗口、打开 App（列表被盖住）；spots 是还要每个窗口在哪块屏（电脑屏的资源库窗口）
@@ -82,19 +87,42 @@ final class AppCatalog {
     }
 
     func retryMissing() {
-        guard !loaded, !demand.isEmpty else { return }
+        guard !demand.isEmpty else { return }
+        if !missingRoots.isEmpty, progress.apps == .partial, let apps { scan(apps, retry: missingRoots) }
+        if !loaded { restartRefreshing() }
+    }
+
+    func reloadEmpty() {
+        guard progress.apps == .ready, installed.isEmpty, let apps else { return }
+        scan(apps)
+    }
+
+    func refreshAfterFailure(_ app: AppInfo) {
+        guard !demand.isEmpty, let apps else { return }
+        progress.recheck(app)
+        unread.formUnion(apps.running().filter { $0.app.bundleID == app.bundleID }.map(\.pid))
+        scan(apps)
         restartRefreshing()
+    }
+
+    private func scan(_ apps: AppService, retry: [String]? = nil) {
+        scanning?.cancel()
+        progress.apps = .reading
+        scanning = Task { [weak self, excluded] in
+            let result = await apps.scan(retrying: retry)
+            guard let self, !Task.isCancelled else { return }
+            index.update(result.items, roots: retry, failed: result.unread)
+            let list = index.list(excluding: excluded)
+            if list != installed { installed = list }
+            missingRoots = result.failed
+            progress.apps = result.failed.isEmpty ? .ready : .partial
+            if progress.ready { WorkspaceClock.mark("目录完成") }
+        }
     }
 
     private func startRefreshing() {
         guard let apps, let windows else { return }
-        if scanning == nil {
-            scanning = Task { [weak self, excluded] in
-                let list = AppList.sorted(await apps.installed(), excluding: excluded)
-                guard let self, !Task.isCancelled, list != installed else { return }
-                installed = list
-            }
-        }
+        if scanning == nil { scan(apps) }
         guard refreshing == nil else { return }
         refreshing = Task { [weak self] in
             var round = 0
@@ -113,27 +141,37 @@ final class AppCatalog {
                     let tasks = windows.recentFirst(apps.running().filter { !excluded.contains($0.app.bundleID) })
                     if !loaded {
                         running.removeAll { known in
-                            !tasks.contains { $0.pid == known.pid && $0.app.bundleID == known.app.bundleID }
+                            !tasks.contains { $0.pid == known.pid && $0.app == known.app }
                         }
-                        let todo = AppList.missing(tasks, confirmed: running)
+                        unread.formIntersection(tasks.map(\.pid))
+                        let confirmed = running.filter { !unread.contains($0.pid) }
+                        let todo = AppList.missing(tasks, confirmed: confirmed)
                         // 手动重试只补缺项。持续有慢应用时，独立刷新已确认窗口，避免旧列表冻结。
-                        let updates = round > 0 && round.isMultiple(of: 3) ? running : []
+                        let updates = round > 0 && round.isMultiple(of: 3) ? confirmed : []
                         round += 1
                         for app in todo + updates {
                             guard !Task.isCancelled, before == forgotten, !paused else { break }
                             if let item = await windows.firstWindows(app) {
                                 guard !Task.isCancelled, before == forgotten else { break }
+                                if item.complete { unread.remove(item.pid) }
+                                else { unread.insert(item.pid) }
                                 if !item.windows.isEmpty { WorkspaceClock.mark("首个窗口已确认") }
                                 if let i = running.firstIndex(where: { $0.pid == item.pid }) {
                                     if running[i] != item { running[i] = item }
                                 } else { running.append(item) }
-                            }
+                            } else if !Task.isCancelled && before == forgotten { unread.insert(app.pid) }
                         }
                         guard !Task.isCancelled else { return }
-                        if before == forgotten && AppList.missing(tasks, confirmed: running).isEmpty {
-                            loaded = true
+                        let missing = AppList.missing(tasks, confirmed: running.filter { !unread.contains($0.pid) })
+                        guard before == forgotten else { continue }
+                        // 最后一项返回期间另一块屏可能开始搬窗。已核实的结果和选项解锁一起提交。
+                        progress.checked(missing: missing)
+                        if unread.isEmpty && missing.isEmpty {
+                            progress.windows = .ready
                             reorder = false
-                            WorkspaceClock.mark("目录完成")
+                            if progress.ready { WorkspaceClock.mark("目录完成") }
+                        } else if !paused {
+                            progress.windows = .partial
                         }
                         try? await Task.sleep(for: .seconds(Self.refreshInterval))
                         continue
@@ -147,10 +185,12 @@ final class AppCatalog {
                     }
                     spotsFirst = false
                     guard forgotten == before else { continue }
-                    let next = AppList.refreshed(fresh, shown: running, reorder: reorder, excluding: excluded)
+                    let missing = AppList.missing(tasks, confirmed: fresh)
+                    unread = Set(missing.map(\.pid))
+                    if !unread.isEmpty { progress.windows = .partial }
+                    let next = AppList.refreshed(fresh, shown: running, reorder: reorder, excluding: excluded, unavailable: missing)
                     if next != running { running = next }
                     if let located, locating, located != spots { spots = located }
-                    loaded = true
                     reorder = false
                 }
                 try? await Task.sleep(for: .seconds(Self.refreshInterval))
@@ -181,8 +221,13 @@ final class AppCatalog {
         reorder = true
         running = []
         spots = [:]
-        loaded = false
-        if demand.isEmpty { stopRefreshing() }
+        installed = []
+        missingRoots = []
+        index = InstallationIndex(priority: AppService.directories)
+        unread = []
+        progress = CatalogProgress()
+        stopRefreshing()
+        if !demand.isEmpty { startRefreshing() }
     }
 
     /// 退完了的 App、关上了的窗口：马上去掉，顺序不动（见 DeskSet.onGone）
@@ -198,7 +243,7 @@ final class AppCatalog {
     }
 
     /// 在跑的这个 App（搜索结果里写它开着几个窗口）
-    func running(_ app: AppInfo) -> RunningApp? { running.first { $0.app.bundleID == app.bundleID } }
+    func running(_ app: AppInfo) -> RunningApp? { AppList.process(for: app, running: running) }
 
     /// 窗口所属的在跑 App，这个窗口排第一个、用列表里最新的样子（终端的标题跟着命令变）。
     /// 列表还没刷到它（刚打开的 App，正在放窗口时列表暂停）就用窗口自己带的补上

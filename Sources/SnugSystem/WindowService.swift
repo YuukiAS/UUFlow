@@ -350,17 +350,24 @@ public final class WindowService: WindowControl {
     }
 
     public func firstWindows(_ app: RunningApp) async -> RunningApp? {
+        guard let filled = await readWindows(app) else { return nil }
+        return AppList.ordered([filled], frontToBack: Self.frontToBack()).first
+    }
+
+    private func readWindows(_ app: RunningApp) async -> RunningApp? {
         await run {
             guard var elements = AX.respondingWindows(pid: app.pid) else { return nil }
             var ids = Set(elements.compactMap(AX.windowID))
-            for element in self.remoteWindows(pid: app.pid, now: ProcessInfo.processInfo.systemUptime) {
+            let other = self.remoteWindows(pid: app.pid, now: ProcessInfo.processInfo.systemUptime)
+            for element in other.windows {
                 if let id = AX.windowID(element), ids.insert(id).inserted { elements.append(element) }
             }
             var filled = app
+            filled.complete = other.complete
             filled.windows = elements.filter(AX.isStandard).compactMap { element in
                 AX.windowID(element).map { Self.info(element, key: WindowKey(pid: app.pid, id: $0), of: app.app) }
             }
-            return AppList.ordered([filled], frontToBack: Self.frontToBack()).first
+            return !filled.complete && filled.windows.isEmpty ? nil : filled
         }
     }
 
@@ -371,16 +378,7 @@ public final class WindowService: WindowControl {
         var filled: [RunningApp] = []
         for app in apps {
             if Task.isCancelled { return [] }
-            let item = await run {
-                var result = app
-                result.windows = AX.allWindows(pid: app.pid) {
-                    self.remoteWindows(pid: app.pid, now: ProcessInfo.processInfo.systemUptime)
-                }.filter(AX.isStandard).compactMap { element in
-                    AX.windowID(element).map { Self.info(element, key: WindowKey(pid: app.pid, id: $0), of: app.app) }
-                }
-                return result
-            }
-            filled.append(item)
+            if let item = await readWindows(app) { filled.append(item) }
         }
         return AppList.ordered(filled, frontToBack: Self.frontToBack())
     }
@@ -391,20 +389,24 @@ public final class WindowService: WindowControl {
     /// 试出来的对象记下来接着用（关掉的窗口读不到属性，自然掉出列表）。过了 remoteRescanInterval 先照旧用，
     /// 排在这次列表后面再整个试一遍，找出这期间新开、又去了别的空间的窗口：列表一露出来就要快，不等这一遍
     /// 试到一半 App 卡住时结果不全：不记、不覆盖旧的，不然它在别的空间里的窗口要从列表里消失一阵
-    private func remoteWindows(pid: pid_t, now: TimeInterval) -> [AXUIElement] {
+    private func remoteWindows(pid: pid_t, now: TimeInterval) -> (windows: [AXUIElement], complete: Bool) {
         guard let cached = remote.withLock({ $0[pid] }) else {
             let scan = AX.remoteWindows(pid: pid)
             if scan.complete { remote.withLock { $0[pid] = (scan.windows, now) } }
-            return scan.windows
+            return scan
         }
         if now - cached.scannedAt >= Self.remoteRescanInterval {
             remote.withLock { $0[pid]?.scannedAt = now }
             queue.async { [remote] in
                 let scan = AX.remoteWindows(pid: pid)
-                if scan.complete { remote.withLock { $0[pid]?.windows = scan.windows } }
+                remote.withLock {
+                    guard $0[pid]?.scannedAt == now else { return }
+                    if scan.complete { $0[pid]?.windows = scan.windows }
+                    else { $0[pid] = nil } // 下一轮重读，不能把旧缓存一直当作完整目录。
+                }
             }
         }
-        return cached.windows
+        return (cached.windows, true)
     }
 
     /// 窗口服务器里这个窗口的信息；没有、或编号已经归了别的进程返回 nil

@@ -151,6 +151,9 @@ struct DeskAppTests {
         await rig.desk.idle()
         #expect(rig.journal.all == ["open com.openai.codex"])
         #expect(rig.desk.state.notice == .openFailed(app: "ChatGPT"))
+        #expect(rig.set.state.desks[.phone]?.retryApp == chat)
+        rig.set.dismissNotice(on: .phone)
+        #expect(rig.set.state.desks[.phone]?.retryApp == nil)
     }
 
     @Test("启动后又退了（崩溃）：马上提示打不开，不白等 30 秒")

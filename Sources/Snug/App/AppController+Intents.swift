@@ -202,6 +202,7 @@ final class ScreenIntents: TouchIntents {
     func cancelPick() { desks.cancelPick(on: id) }
 
     func open(_ app: AppInfo) {
+        guard self.app.catalog.progress.canOpen(app) else { return }
         if self.app.state.desks.desks[id]?.preparing == true && !self.app.state.canPick(on: id) { return }
         switch AppList.action(for: app, running: self.app.catalog.running) {
         case .pull(let window): pull(window)

@@ -22,6 +22,56 @@ private let onePassword = installed("com.1password.1password", "1Password")
 
 @Suite("App 资源库 AppList")
 struct AppListTests {
+    @Test func retryOnlySameApplication() {
+        let target = ghosttyApp.app
+        let other = installed("wrong", target.name)
+        let found = window(12, 24, "Project")
+        let process = RunningApp(pid: 12, app: target, windows: [found])
+        #expect(AppList.recovery(target, installed: [other], running: []) == nil)
+        #expect(AppList.recovery(target, installed: [ghosttyApp], running: []) == .open(target))
+        #expect(AppList.recovery(target, installed: [], running: [process]) == .pull(found))
+    }
+    @Test func sameAppDifferentProcess() {
+        let processes = [running(1, [window(1, 21, "A")], bundle: "test"),
+                         running(2, [window(2, 22, "B")], bundle: "test")]
+        let rows = AppList.search("App", installed: [], running: processes)
+        #expect(rows.apps.count == 1)
+        #expect(rows.windows.map(\.title) == ["A", "B"])
+        let empty = running(3, [], bundle: "test")
+        #expect(AppList.action(for: empty.app, running: [empty] + processes) == .pull(processes[0].windows[0]))
+    }
+
+    @Test func directoryRetryBeforeDeduplication() {
+        let duplicate = InstalledApp(AppInfo(bundleID: ghosttyApp.id, name: "Copy", path: "/B/Copy.app"), english: "Copy")
+        var catalog = InstallationIndex(priority: ["/Applications", "/B"])
+        catalog.update([ghosttyApp, duplicate], roots: nil, failed: ["/Applications"])
+        #expect(catalog.list(excluding: []) == [ghosttyApp])
+        catalog.update([ghosttyApp], roots: ["/Applications"], failed: ["/Applications/Misc"])
+        #expect(catalog.list(excluding: []) == [ghosttyApp])
+        catalog.update([], roots: ["/Applications"], failed: ["/Applications"])
+        #expect(catalog.list(excluding: []) == [ghosttyApp])
+        catalog.update([], roots: ["/Applications"], failed: [])
+        #expect(catalog.list(excluding: []) == [duplicate])
+        catalog.update([], roots: nil, failed: [])
+        #expect(catalog.list(excluding: []).isEmpty)
+    }
+
+    @Test func missingIsNotEmpty() {
+        let a = running(1, [window(1, 1)]), b = running(2, [window(2, 1)])
+        let live = [running(1, []), running(2, [])]
+        let missing = AppList.missing(live, confirmed: [live[0]])
+        let next = AppList.refreshed([live[0]], shown: [a,b], reorder: false, excluding: [], unavailable: missing)
+        #expect(next == [live[0], b])
+        #expect(missing == [live[1]])
+        #expect(AppList.refreshed(live, shown: next, reorder: false, excluding: []) == live)
+        #expect(AppList.refreshed([], shown: [a], reorder: false, excluding: [],
+                                  unavailable: [running(1, [], bundle: "new")]).isEmpty)
+        var partial = running(1, [window(1, 2)])
+        partial.complete = false
+        #expect(AppList.missing([live[0]], confirmed: [partial]) == [live[0]])
+        #expect(AppList.refreshed([partial], shown: [a], reorder: false, excluding: [],
+                                  unavailable: [live[0]]) == [partial])
+    }
     @Test func firstAvailableWindowUnlessExplicitlySelected() {
         let a = running(1, []), b = running(2, [window(2, 1)]), c = running(3, [window(3, 2)])
         let apps = [a, b, c]

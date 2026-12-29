@@ -23,6 +23,7 @@ struct AppCard: View {
     let onScreen: OnScreen
     @Binding var confirming: TouchHomeView.Confirm?
     let icon: NSImage
+    let canOpen: Bool
     let intents: any TouchIntents
 
     private var quitting: Bool { panel.quitting.contains(app.pid) }
@@ -52,7 +53,7 @@ struct AppCard: View {
                 AppRowLabel(icon: icon, title: app.app.name, subtitle: subtitle, subtitleColor: .primary.opacity(0.78))
             }
             .buttonStyle(PressableStyle())
-            .disabled(quitting)
+            .disabled(quitting || !canOpen)
             actions.disabled(panel.preparing)
         }
         .padding(.leading, TouchTokens.Space.l)

@@ -38,6 +38,7 @@ public struct RunningApp: Equatable, Sendable, Identifiable {
     public let pid: Int32
     public let app: AppInfo
     public var windows: [WindowInfo]
+    public var complete = true
 
     public init(pid: Int32, app: AppInfo, windows: [WindowInfo]) {
         self.pid = pid
@@ -79,6 +80,34 @@ public struct SearchKeys: Equatable, Sendable {
     }
 }
 
+/// 保留各安装位置的原始结果。一个根目录读失败或删掉一个副本，不影响其他位置的同一应用。
+package struct InstallationIndex {
+    private var items: [InstalledApp] = []
+    private let priority: [String]
+    package init(priority: [String]) { self.priority = priority }
+
+    package mutating func update(_ fresh: [InstalledApp], roots: [String]?, failed: [String]) {
+        func inside(_ path: String, _ directories: [String]) -> Bool {
+            directories.contains { path == $0 || path.hasPrefix($0 + "/") }
+        }
+        let retained = items.filter { item in
+            guard let path = item.app.path else { return false }
+            if let roots, !inside(path, roots) { return true }
+            return inside(path, failed)
+        }
+        // 重试不能改变同一应用不同副本的优先级。
+        items = (retained + fresh).map { item in
+            let path = item.app.path ?? ""
+            let rank = priority.firstIndex { path.hasPrefix($0 + "/") } ?? -1
+            return (rank, path, item)
+        }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+    }
+
+    package func list(excluding excluded: Set<String>) -> [InstalledApp] {
+        AppList.sorted(items, excluding: excluded)
+    }
+}
+
 public enum AppList {
     public static func detail(_ apps: [RunningApp], selected: Int32?, quitting: Set<Int32>, closing: Set<WindowKey>) -> RunningApp? {
         if let selected, let app = apps.first(where: { $0.pid == selected }) { return app }
@@ -96,7 +125,7 @@ public enum AppList {
     /// frontToBack 是屏上窗口从前到后的编号；不在里面的窗口（别的桌面上的）、没有窗口的 App 排后面，彼此保持原顺序
     public static func missing(_ apps: [RunningApp], confirmed: [RunningApp]) -> [RunningApp] {
         apps.filter { app in
-            !confirmed.contains { $0.pid == app.pid && $0.app.bundleID == app.app.bundleID }
+            !confirmed.contains { $0.complete && $0.pid == app.pid && $0.app == app.app }
         }
     }
 
@@ -131,8 +160,13 @@ public enum AppList {
 
     /// 刷新后列表里的在跑 App：去掉 excluded 里的（见 sorted）；reorder 时用新读到的顺序（已按最近用过排），
     /// 否则保持列表露着时的顺序（见 keepingOrder）
-    public static func refreshed(_ fresh: [RunningApp], shown: [RunningApp], reorder: Bool, excluding excluded: Set<String>) -> [RunningApp] {
-        let listed = fresh.filter { !excluded.contains($0.app.bundleID) }
+    public static func refreshed(_ fresh: [RunningApp], shown: [RunningApp], reorder: Bool, excluding excluded: Set<String>,
+                                 unavailable: [RunningApp] = []) -> [RunningApp] {
+        // 暂时无法读取的进程仍在运行。保留最后的已知行，真正的空列表才可以移除它们。
+        let retained = shown.filter { old in
+            unavailable.contains { $0.pid == old.pid && $0.app == old.app } && !fresh.contains { $0.pid == old.pid }
+        }
+        let listed = (fresh + retained).filter { !excluded.contains($0.app.bundleID) }
         return reorder ? listed : keepingOrder(of: shown, updatedWith: listed)
     }
 
@@ -174,12 +208,16 @@ public enum AppList {
     /// 搜 App 名（中文、英文、全拼、首字母）和窗口标题。开头就对上的排前面，同分按字典序（installed 已排好）。
     /// 在跑却不在常规目录里的 App（开发中的、从下载目录直接打开的）也搜得到
     public static func search(_ query: String, installed: [InstalledApp], running: [RunningApp]) -> SearchResult {
-        let installedIDs = Set(installed.map(\.app.bundleID))
-        let candidates = installed + running.filter { !installedIDs.contains($0.app.bundleID) }
+        var seen = Set(installed.map(\.app.bundleID))
+        let candidates = installed + running.filter { seen.insert($0.app.bundleID).inserted }
             .map { InstalledApp($0.app, english: $0.app.name) }
         let apps = stableSorted(candidates.map { ($0, $0.keys.score(query)) }.filter { $0.1 > 0 }) { -$0.1 }.map(\.0.app)
         let q = SearchKeys.normalized(query)
-        let windows = q.isEmpty ? [] : running.flatMap(\.windows).filter { SearchKeys.normalized($0.title).contains(q) }
+        let matches = Set(apps.map(\.bundleID))
+        let windows = q.isEmpty ? [] : running.flatMap { process in
+            matches.contains(process.app.bundleID) ? process.windows :
+                process.windows.filter { SearchKeys.normalized($0.title).contains(q) }
+        }
         return SearchResult(apps: apps, windows: windows)
     }
 
@@ -190,9 +228,22 @@ public enum AppList {
         case open(AppInfo)
     }
 
+    package static func process(for app: AppInfo, running: [RunningApp]) -> RunningApp? {
+        let matches = running.lazy.filter { $0.app.bundleID == app.bundleID }
+        return matches.first { !$0.windows.isEmpty } ?? matches.first
+    }
+
     public static func action(for app: AppInfo, running: [RunningApp]) -> Action {
-        if let window = running.first(where: { $0.app.bundleID == app.bundleID })?.windows.first { return .pull(window) }
+        if let window = process(for: app, running: running)?.windows.first { return .pull(window) }
         return .open(app)
+    }
+
+    public static func recovery(_ app: AppInfo, installed: [InstalledApp], running: [RunningApp]) -> Action? {
+        // 应用重命名、迁移或同名替换后，需用户从目录重新选择。
+        let instances = running.filter { $0.app.bundleID == app.bundleID }
+        guard instances.allSatisfy({ $0.app == app }) else { return nil }
+        if let window = instances.lazy.compactMap({ $0.windows.first }).first { return .pull(window) }
+        return installed.contains { $0.app == app } ? .open(app) : nil
     }
 
     /// 按 key 排序，key 相同的保持原顺序

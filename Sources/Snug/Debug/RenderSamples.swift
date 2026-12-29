@@ -496,6 +496,34 @@ enum RenderSamples {
         for (width, height) in [(667,320), (844,390), (915,412), (1180,820), (820,1180)] {
             let id = width == 820 ? tabletPortraitID : min(width, height) > 600 ? tabletID : landscapeID
             let size = CGSize(width: width, height: height)
+            for kind in ["recent", "partial", "failed", "retry", "empty"] {
+                cases.append(RenderSample(name: "picker-\(width)-\(kind)", dark: kind == "failed" || width == 844, size: size) {
+                    let state = sampleState()
+                    state.config.screens = allScreens
+                    state.connection = .connected
+                    var desk = Desk.State()
+                    desk.recent = windows
+                    desk.placed = Desk.Placed(window: windows[1], zoom: 2)
+                    if kind == "failed" {
+                        desk.notice = .openFailed(app: "Safari")
+                        desk.retryApp = running[1].app
+                    }
+                    if kind == "retry", let target = installed.first?.app {
+                        desk.notice = .openFailed(app: target.name)
+                        desk.retryApp = target
+                    }
+                    state.desks.desks[id] = desk
+                    let pages = TouchPages()
+                    if kind != "recent" {
+                        pages.open(.search)
+                        pages.query = kind == "empty" ? "" : kind == "retry" ? desk.retryApp?.name ?? "" : "s"
+                    }
+                    let catalog = AppCatalog(sample: kind == "empty" || kind == "retry" ? [] : running, installed: kind == "empty" ? [] : installed,
+                                             appStatus: kind == "partial" ? .partial : .ready)
+                    return AnyView(TouchHomeView(screen: id, state: state, catalog: catalog, pages: pages, intents: stub)
+                        .screenPanel(id, state: state).frame(width: size.width, height: size.height))
+                })
+            }
             for (pending, dark) in [(false, false), (true, false), (false, true), (true, true)] {
                 let name = (pending ? "workspace-pending" : "workspace-preparing")
                     + (width == 667 ? "" : "-\(width)") + (dark ? "-dark" : "")

@@ -15,34 +15,6 @@ import AppKit
 import SnugCore
 import SwiftUI
 
-/// 盖在首页上的页面：搜索、手机型号。打开着时列表面板临时接收键盘（见 ScreenWindows），
-/// 两个页都有输入框，query 是打开着的那一页的搜索词
-@MainActor
-@Observable
-final class TouchPages {
-    enum Page {
-        case search, model
-    }
-
-    private(set) var page: Page?
-    var query = ""
-    var hasVisibleTarget = false
-
-    var active: Bool { page != nil }
-    /// 去掉首尾空格的搜索词：只打了空格算没搜
-    var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
-
-    func open(_ page: Page) {
-        self.page = page
-        query = ""
-    }
-
-    func close() {
-        page = nil
-        query = ""
-    }
-}
-
 /// 目录里有记录不等于能点。只统计滚动区内有足够点击面积的可用窗口行。
 private struct VisibleTarget: PreferenceKey {
     static let defaultValue = false
@@ -82,13 +54,13 @@ struct TouchHomeView: View {
 
     /// tab、confirming、selected：渲染样例用
     init(screen: ScreenID, state: AppState, catalog: AppCatalog, pages: TouchPages, intents: any TouchIntents,
-         tab: Tab = .running, confirming: Confirm? = nil, selected: Int32? = nil) {
+         tab: Tab? = nil, confirming: Confirm? = nil, selected: Int32? = nil) {
         self.screen = screen
         self.state = state
         self.catalog = catalog
         self.pages = pages
         self.intents = intents
-        _tab = State(initialValue: tab)
+        _tab = State(initialValue: tab ?? (state.panel(screen).pickerWindows.isEmpty ? .running : .recent))
         _confirming = State(initialValue: confirming)
         _selected = State(initialValue: selected)
     }
@@ -126,6 +98,7 @@ struct TouchHomeView: View {
                 switch pages.page {
                 case .search:
                     VStack(spacing: 0) {
+                        if let notice = panel.notice { searchNotice(notice) }
                         SearchPage(catalog: catalog, search: pages, panel: panel, intents: intents)
                         if panel.pendingPick != nil { footer.frame(height: 56) }
                     }
@@ -165,15 +138,53 @@ struct TouchHomeView: View {
             tab = .running
             selected = request.app.pid
         }
-        .onChange(of: panel.listVisible) { confirming = nil }
+        .onChange(of: panel.listVisible) { _, visible in
+            confirming = nil
+            if visible { tab = panel.pickerWindows.isEmpty ? .running : .recent }
+        }
         .onChange(of: panel.work) { confirming = nil }
+        .onChange(of: panel.retryApp) { _, app in
+            if let app { catalog.refreshAfterFailure(app) }
+        }
         .confirmationDialog(WorkspaceText.mode, isPresented: $choosingMode) {
             Button(WorkspaceText.desktop) { intents.useDesktop() }
             Button(WorkspaceText.keep) { choosingMode = false }
             Button(WorkspaceText.cancel, role: .cancel) {}
         }
         .onChange(of: tab) { confirming = nil }
-        .onChange(of: pages.active) { confirming = nil }
+        .onChange(of: pages.active) { _, active in
+            confirming = nil
+            if !active && !panel.pickerWindows.isEmpty { tab = .recent }
+        }
+    }
+
+    private var recovery: AppList.Action? {
+        guard let app = panel.retryApp, catalog.loaded, panel.work == nil,
+              let retry = AppList.recovery(app, installed: catalog.installed, running: catalog.running) else { return nil }
+        if case .open = retry, !catalog.progress.ready { return nil }
+        if case .pull(let window) = retry,
+           panel.closing.contains(window.key) || panel.quitting.contains(window.key.pid) { return nil }
+        return retry
+    }
+
+    @ViewBuilder private func searchNotice(_ notice: Desk.Notice) -> some View {
+        if let action = recovery {
+            HStack {
+                Text(notice.text.headline).lineLimit(2).truncationMode(.middle)
+                Spacer()
+                let title = if case .pull = action { WorkspaceText.returnWindow } else { WorkspaceText.retryOpen }
+                BarButton(title: title) {
+                    guard recovery == action, state.canPick(on: screen) else { return }
+                    switch action {
+                    case .open(let app): intents.open(app)
+                    case .pull(let window): intents.pull(window)
+                    }
+                }.fixedSize()
+            }.frame(minHeight: 48).padding(.horizontal, TouchTokens.Space.margin)
+                .padding(.trailing, topTrailingClear)
+        } else {
+            NoticeBanner(notice: notice, intents: intents)
+        }
     }
 
     /// 等待时复用首页底栏。点选前后窗口行的高度和命中位置保持一致。
@@ -199,9 +210,14 @@ struct TouchHomeView: View {
         }
     }
 
+    private var needsStatus: Bool {
+        tab == .all ? catalog.progress.apps != .ready : !catalog.loaded
+    }
+
     private var loading: some View {
         HStack {
-            Text(WorkspaceText.loading).font(.body)
+            Text(catalog.progress.partial ? WorkspaceText.partial :
+                    tab == .all ? WorkspaceText.readingApps : WorkspaceText.loading).font(.body)
             Button { catalog.retryMissing() } label: {
                 Text(WorkspaceText.retry).frame(minWidth: 56, minHeight: 48).contentShape(Rectangle())
             }.buttonStyle(PressableStyle())
@@ -214,7 +230,7 @@ struct TouchHomeView: View {
             HStack(spacing: 4) {
                 navButton("magnifyingglass", label: WorkspaceText.search, availableEarly: true) { pages.open(.search) }
                 TabPicker(selection: $tab)
-                if !catalog.loaded && !narrow { loading }
+                if needsStatus && !narrow { loading }
                 if config?.device.kind == .tablet { navButton("keyboard", label: WorkspaceText.mode) { choosingMode = true } }
                 if state.config.mainScreen == screen {
                     navButton(Self.mainSymbol, label: "取消主屏") { confirming = .cancelMain }
@@ -225,7 +241,7 @@ struct TouchHomeView: View {
             banners
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if !catalog.loaded && narrow { loading }
+                    if needsStatus && narrow { loading }
                     if tab == .running {
                         if let placed = panel.placed { appCard(catalog.app(of: placed.window)) }
                         appCards(catalog.running.filter { $0.pid != panel.placed?.window.key.pid })
@@ -234,7 +250,7 @@ struct TouchHomeView: View {
                         }
                     } else { page }
                 }
-            }
+            }.id(panel.listVisible)
         }
         .padding(.horizontal, 12)
         .padding(.top, 4)
@@ -249,6 +265,7 @@ struct TouchHomeView: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         header.id(Self.top)
                         SwiftUI.Section {
+                            if tab == .all && needsStatus { loading }
                             page
                                 .padding(.horizontal, TouchTokens.Space.margin)
                                 .padding(.top, TouchTokens.Space.xs)
@@ -355,19 +372,28 @@ struct TouchHomeView: View {
     @ViewBuilder private var page: some View {
         switch tab {
         case .recent:
-            if panel.recent.isEmpty {
-                EmptyState(symbol: nil, text: WorkspaceText.empty)
+            if panel.pickerWindows.isEmpty {
+                EmptyState(symbol: "macwindow", text: WorkspaceText.empty)
             } else {
-                ForEach(panel.recent, id: \.key) { window in
-                    Button { intents.pull(window) } label: {
-                        Label(window.displayTitle, systemImage: "macwindow").lineLimit(2).frame(minHeight: 48)
-                    }.buttonStyle(PressableStyle()).modifier(WindowTarget())
-                    .disabled(panel.quitting.contains(window.key.pid) || panel.closing.contains(window.key))
-                }
+                ForEach(panel.pickerWindows) { recentRow($0) }
             }
         case .running: runningPage
         case .all: AllApps(catalog: catalog, quitting: panel.quitting, intents: intents)
         }
+    }
+
+    private func recentRow(_ window: WindowInfo) -> some View {
+        Button { intents.pull(window) } label: {
+            HStack {
+                AppIcon(image: catalog.icon(for: window), size: 32)
+                Text(window.displayTitle).lineLimit(2).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if window.key == panel.placed?.window.key {
+                    Text(WorkspaceText.active).font(TouchTokens.Font.label.font).foregroundStyle(.primary)
+                }
+            }.frame(minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(PressableStyle()).modifier(WindowTarget())
+        .disabled(panel.quitting.contains(window.key.pid) || panel.closing.contains(window.key))
     }
 
     private var runningPage: some View {
@@ -396,7 +422,8 @@ struct TouchHomeView: View {
     }
 
     private func appCard(_ app: RunningApp) -> some View {
-        AppCard(app: app, panel: panel, onScreen: OnScreen(config), confirming: $confirming, icon: catalog.icon(for: app.app), intents: intents)
+        AppCard(app: app, panel: panel, onScreen: OnScreen(config), confirming: $confirming,
+                icon: catalog.icon(for: app.app), canOpen: catalog.progress.canOpen(app.app), intents: intents)
     }
 
     // MARK: 横屏两栏
@@ -425,7 +452,7 @@ struct TouchHomeView: View {
     private var sideColumn: some View {
         VStack(alignment: .leading, spacing: TouchTokens.Space.m) {
             Text(WorkspaceText.library).font(TouchTokens.Font.headline.font.weight(.bold))
-            if !catalog.loaded { loading }
+            if needsStatus { loading }
             Button { pages.open(.search) } label: {
                 SearchBar { Text("搜索 App").foregroundStyle(.primary.opacity(0.78)) }
             }
@@ -435,24 +462,20 @@ struct TouchHomeView: View {
                 LazyVStack(spacing: TouchTokens.Space.xs) {
                     switch tab {
                     case .recent:
-                        ForEach(panel.recent, id: \.key) { window in
-                            Button { intents.pull(window) } label: {
-                                Text(window.displayTitle).lineLimit(2).frame(minHeight: 48)
-                            }.buttonStyle(PressableStyle()).modifier(WindowTarget())
-                            .disabled(panel.quitting.contains(window.key.pid) || panel.closing.contains(window.key))
-                        }
+                        ForEach(panel.pickerWindows) { recentRow($0) }
                     case .running: ForEach(catalog.running) { sideRow(running: $0) }
                     case .all: ForEach(catalog.installed) { sideRow(installed: $0.app) }
                     }
                 }
             }
             .scrollIndicators(.never)
+            .id(panel.listVisible)
             .overlay {
-                if tab == .recent && panel.recent.isEmpty {
-                    EmptyState(symbol: nil, text: WorkspaceText.empty)
-                } else if (tab == .running && !catalog.loaded && catalog.running.isEmpty) || (tab == .all && catalog.installed.isEmpty) {
-                    EmptyState(symbol: nil, text: "正在读取")
-                } else if tab == .running, catalog.running.isEmpty {
+                if tab == .recent && panel.pickerWindows.isEmpty {
+                    EmptyState(symbol: "macwindow", text: WorkspaceText.empty)
+                } else if tab == .all, catalog.installed.isEmpty, catalog.progress.apps == .ready {
+                    EmptyCatalog(catalog: catalog)
+                } else if tab == .running, catalog.running.isEmpty, catalog.loaded {
                     EmptyState(symbol: "square.grid.2x2", text: "没有正在运行的 App")
                 }
             }
@@ -487,6 +510,7 @@ struct TouchHomeView: View {
                       chosen: running != nil && shown?.pid == running?.pid)
         }
         .buttonStyle(PressableStyle())
+        .disabled(running == nil && !catalog.progress.canOpen(app))
     }
 
     private func sideLabel(icon: NSImage, title: String, subtitle: String?, chosen: Bool) -> some View {
@@ -628,7 +652,7 @@ private struct AllApps: View {
 
     var body: some View {
         if catalog.installed.isEmpty {
-            EmptyState(symbol: nil, text: "正在读取")
+            if catalog.progress.apps == .ready { EmptyCatalog(catalog: catalog) }
         } else {
             let running = Dictionary(catalog.running.map { ($0.app.bundleID, $0.pid) }, uniquingKeysWith: { first, _ in first })
             LazyVGrid(columns: Self.columns, spacing: TouchTokens.Space.margin) {
@@ -644,7 +668,7 @@ private struct AllApps: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressableStyle())
-                    .disabled(pid.map(quitting.contains) ?? false)
+                    .disabled((pid.map(quitting.contains) ?? false) || !catalog.progress.canOpen(item.app))
                 }
             }
         }

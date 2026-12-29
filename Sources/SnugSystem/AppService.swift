@@ -7,7 +7,7 @@ import SnugCore
 
 public final class AppService: AppControl {
     /// 找 App 的目录（含一层子目录，比如「应用程序/实用工具」、Setapp）。不用 Spotlight：索引关了或没建好就会缺
-    static let directories = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+    package static let directories = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
     /// 不在这些目录里、但人人都用的：访达
     static let extras = [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")]
 
@@ -20,16 +20,43 @@ public final class AppService: AppControl {
     /// 本机装着的 App：常规目录里有 bundle ID 的 .app，排除菜单栏、后台 App 和 Snug 自己。
     /// 一百个左右，读 Info.plist 不到 0.3 秒（实测），放在后台做
     public func installed() async -> [InstalledApp] {
+        await scan().items
+    }
+
+    /// 部分目录不可读时仍返回已确认的应用。重试只读取失败的根目录。
+    package func scan(retrying missing: [String]? = nil) async -> (items: [InstalledApp], failed: [String], unread: [String]) {
         await run {
-            let own = Bundle.main.bundleIdentifier
-            return (Self.directories.flatMap(Self.bundles) + Self.extras).compactMap { url -> InstalledApp? in
-                guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != own else { return nil }
-                let info = bundle.infoDictionary ?? [:]
-                guard !Self.flag(info["LSUIElement"]), !Self.flag(info["LSBackgroundOnly"]) else { return nil }
-                let app = AppInfo(bundleID: id, name: Self.displayName(url), path: url.path)
-                return InstalledApp(app, english: (info["CFBundleName"] as? String) ?? app.name)
+            Self.read(roots: Self.directories.filter { missing?.contains($0) != false },
+                      extras: Self.extras.filter { missing?.contains($0.path) != false })
+        }
+    }
+
+    static func read(roots: [String], extras: [URL]) -> (items: [InstalledApp], failed: [String], unread: [String]) {
+        let own = Bundle.main.bundleIdentifier
+        var failed: [String] = []
+        var unread: [String] = []
+        // 目录枚举可能把 /var 展开为 /private/var。保留最初要求读取的根，不能靠返回路径反猜。
+        var entries = extras.map { ($0, $0.path) }
+        for root in roots {
+            let result = Self.bundles(in: root)
+            entries += result.urls.map { ($0, root) }
+            if !result.unread.isEmpty {
+                failed.append(root)
+                unread += result.unread
             }
         }
+        let items = entries.compactMap { url, root -> InstalledApp? in
+            guard let info = Self.metadata(at: url) else {
+                if !failed.contains(root) { failed.append(root) }
+                unread.append(url.path)
+                return nil
+            }
+            guard let id = info["CFBundleIdentifier"] as? String, !id.isEmpty, id != own else { return nil }
+            guard !Self.flag(info["LSUIElement"]), !Self.flag(info["LSBackgroundOnly"]) else { return nil }
+            let app = AppInfo(bundleID: id, name: Self.displayName(url), path: url.path)
+            return InstalledApp(app, english: (info["CFBundleName"] as? String) ?? app.name)
+        }
+        return (items, failed, unread)
     }
 
     /// 在跑的普通 App（有 Dock 图标的），不含 Snug 自己；窗口由 WindowService 补上
@@ -73,11 +100,37 @@ public final class AppService: AppControl {
         NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier)
     }
 
+    /// Bundle 的进程内缓存可能还指向被替换前的应用。
+    private static func metadata(at url: URL) -> [String: Any]? {
+        do {
+            let data = try Data(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+            return try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // 仅有 .app 后缀、没有应用清单的目录不是启动目标。
+            return [:]
+        } catch {
+            Log.warn("无法核对应用标识，错误码 \((error as NSError).code)")
+            return nil
+        }
+    }
+
+    static func matches(_ app: AppInfo, at url: URL) -> Bool {
+        guard !app.bundleID.isEmpty, let info = metadata(at: url),
+              !flag(info["LSUIElement"]), !flag(info["LSBackgroundOnly"]) else { return false }
+        return info["CFBundleIdentifier"] as? String == app.bundleID
+    }
+
     public func open(_ app: AppInfo) async -> Int32? {
         guard let url = app.path.map(URL.init(fileURLWithPath:)) ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID)
         else { return nil }
+        guard Self.matches(app, at: url) else {
+            Log.warn("应用身份已变化或无法确认，取消打开")
+            return nil
+        }
         do {
-            return try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()).processIdentifier
+            let opened = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            guard opened.bundleIdentifier == app.bundleID, !opened.isTerminated else { return nil }
+            return opened.processIdentifier
         } catch {
             Log.error("打开 \(url.path) 失败：\(error)")
             return nil
@@ -122,16 +175,35 @@ public final class AppService: AppControl {
 
     // MARK: 内部
 
-    private static func bundles(in directory: String) -> [URL] {
+    private static func bundles(in directory: String) -> (urls: [URL], unread: [String]) {
         let fm = FileManager.default
-        let top = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: directory), includingPropertiesForKeys: [.isDirectoryKey],
-                                                options: [.skipsHiddenFiles])) ?? []
-        return top.flatMap { url -> [URL] in
-            if url.pathExtension == "app" { return [url] }
-            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return [] }
-            return ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
-                .filter { $0.pathExtension == "app" }
+        var urls: [URL] = []
+        var unread: [String] = []
+        do {
+            let root = URL(fileURLWithPath: directory)
+            let top = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                                                 options: [.skipsHiddenFiles])
+            for entry in top {
+                let url = root.appendingPathComponent(entry.lastPathComponent)
+                if url.pathExtension == "app" { urls.append(url); continue }
+                do {
+                    guard try entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+                    urls += try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                        .filter { $0.pathExtension == "app" }
+                        .map { url.appendingPathComponent($0.lastPathComponent) }
+                } catch {
+                    unread.append(url.path)
+                    Log.warn("应用子目录读取不完整，错误码 \((error as NSError).code)")
+                }
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && directory == NSHomeDirectory() + "/Applications" {
+            // 用户目录下不一定有 Applications。
+            return ([], [])
+        } catch {
+            unread.append(directory)
+            Log.warn("应用目录读取不完整，错误码 \((error as NSError).code)")
         }
+        return (urls, unread)
     }
 
     /// 访达隐藏扩展名时（默认）displayName 已经去掉了 .app：只去结尾的 .app，名字本身带点的（zoom.us）不截

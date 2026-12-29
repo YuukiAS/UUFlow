@@ -183,7 +183,7 @@ public final class Desk {
     private var automaticRevision: Int?
     private var stillSelected: Bool { automaticRevision == nil || automaticRevision == selectionRevision }
 
-    private func cancelAutomaticSelection() {
+    func cancelAutomaticSelection() {
         selectionRevision += 1
         replaced = nil
         state.waitingForReplacement = false
@@ -424,19 +424,46 @@ public final class Desk {
 
     /// 短断时已经还原窗口。只重取同一会话仍存在的窗口，重连不启动应用。
     func resume(_ snapshot: Snapshot) async {
+        automaticRevision = selectionRevision
+        defer { automaticRevision = nil }
         state.folded = snapshot.state.folded
         state.desktop = snapshot.state.desktop
+        // 短断和重连可能合并为一次拓扑更新，旧 Desk 未撤。揭罩前仍要确认原窗。
+        if !state.recent.isEmpty {
+            if let p = placement {
+                if await !stillExists(p.window.key) {
+                    handOver(p.window.key)
+                    await leaveBehind(p.record)
+                } else if let bounds = screens.bounds(id), await windows.windows(in: bounds)[p.window.key] == nil {
+                    state.desktop = false
+                    showListNow()
+                }
+            }
+            if snapshot.state.placed != nil && placement == nil {
+                state.desktop = false
+                showListNow()
+            }
+            return
+        }
         for window in snapshot.state.recent {
-            guard wanted, !invalidated else { return }
+            guard stillSelected, wanted, !invalidated else { return }
             // 原本最小化的窗口不在可见窗口列表里，按 PID 和窗口号同时核实。
             guard await stillExists(window.key) else { continue }
             saved[window.key] = snapshot.settings[window.key]
             state.recent.append(window)
         }
+        guard stillSelected else { return }
         if let current = snapshot.state.placed, state.recent.contains(where: { $0.key == current.window.key }) {
             await place(current.window)
         }
-        if snapshot.state.listVisible { showListNow() }
+        guard stillSelected else {
+            if placement == nil { state.recent = [] }
+            return
+        }
+        if snapshot.state.placed != nil && placement == nil {
+            state.desktop = false
+            showListNow()
+        } else if snapshot.state.listVisible { showListNow() }
     }
 
     private func restoreFocus() async {

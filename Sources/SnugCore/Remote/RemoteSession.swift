@@ -32,6 +32,7 @@ public struct RemoteSession: Sendable {
     public private(set) var tracked: RemoteReading?
     /// 这次远程里已经记过「另有一家报在场」的
     private var noticed: Set<String> = []
+    private var readBarrier: TimeInterval?
 
     public init() {}
 
@@ -40,29 +41,42 @@ public struct RemoteSession: Sendable {
     public var controllers: [String] { tracker.controllers }
     /// 这一拍从归属远控实际读到的控制端名称。路由必须用它：暂时读不到、出现多个名称时都要立即旁路，不能沿用旧名字猜设备。
     public var observedControllers: [String] {
-        guard let observation = tracked?.observation, observation.controllersFresh else { return [] }
+        guard let observation = tracked?.observation, observation.present, observation.controllersFresh else { return [] }
         return observation.controllers
     }
     public var inEpisode: Bool { episode.isActive }
 
     /// readings：每家登记的远控这一拍的观测，按登记顺序
-    public mutating func update(_ readings: [RemoteReading], now: Date) -> [SessionTransition] {
+    public mutating func update(_ readings: [RemoteReading], now: Date, touchInterruptionAge: TimeInterval? = nil,
+                                uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [SessionTransition] {
         var out: [SessionTransition] = []
+        let previouslyKnown = observedControllers.count == 1
         if episode.advance(to: now) == .ended {
             out.append(.ended)
             clearOwner()
+            readBarrier = uptime
+        }
+        // 后台 AX 读取可能跨过遮挡、主动结束或超时。丢弃这份旧快照，等待下一拍实读。
+        let readings = readings.filter { reading in
+            guard let start = reading.observation.controllerReadStart else { return true }
+            return start <= uptime && start >= (readBarrier ?? 0)
         }
         let mine = owner.flatMap { owner in readings.first { $0.remote == owner } }
         tracked = tracker.isConnected ? mine : readings.first { $0.observation.present } ?? mine ?? readings.first
         if let tracked {
-            out += feed(tracked, now: now)
+            out += feed(tracked, now: now, touchInterruptionAge: touchInterruptionAge)
         }
-        for t in out { Log.info(t.logLine) }
+        if previouslyKnown && observedControllers.count != 1 || out.contains(.interrupted) { readBarrier = uptime }
+        for t in out {
+            if t == .interrupted, touchInterruptionAge != nil {
+                Log.info("会话：断开，触屏从首次遮挡起等 \(Int(SessionEpisode.touchReconnectWindow))s 看会不会重连")
+            } else { Log.info(t.logLine) }
+        }
         if tracker.isConnected, let owner { noteOthers(readings, owner: owner) }
         return out
     }
 
-    private mutating func feed(_ reading: RemoteReading, now: Date) -> [SessionTransition] {
+    private mutating func feed(_ reading: RemoteReading, now: Date, touchInterruptionAge: TimeInterval?) -> [SessionTransition] {
         switch tracker.update(reading.observation, from: reading.remote.logName, now: now) {
         case .connected(let names)?:
             owner = reading.remote
@@ -70,7 +84,7 @@ public struct RemoteSession: Sendable {
         case .controllersChanged(let names)?:
             return [.controllersChanged(names)]
         case .disconnected?:
-            return episode.disconnected(at: now) == .interrupted ? [.interrupted] : []
+            return episode.disconnected(at: now, touchInterruptionAge: touchInterruptionAge) == .interrupted ? [.interrupted] : []
         case nil:
             return []
         }
@@ -90,9 +104,11 @@ public struct RemoteSession: Sendable {
     }
 
     /// 用户不等重连窗口，立即结束本次会话；不在重连窗口里时什么都不做
-    public mutating func endNow() -> SessionTransition? {
+    public mutating func endNow(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> SessionTransition? {
         guard episode.endNow() != nil else { return nil }
         clearOwner()
+        readBarrier = uptime
+        tracked = nil
         Log.info(Self.endedNowLine)
         Log.info(SessionTransition.ended.logLine)
         return .ended

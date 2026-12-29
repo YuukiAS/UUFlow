@@ -9,11 +9,12 @@ public enum EpisodeChange: Equatable, Sendable {
 
 public struct SessionEpisode: Sendable {
     public static let reconnectWindow: TimeInterval = 15
+    public static let touchReconnectWindow: TimeInterval = 60
 
     private enum Phase: Sendable {
         case idle
         case live
-        case interrupted(since: Date)
+        case interrupted(until: Date)
     }
 
     private var phase = Phase.idle
@@ -36,9 +37,11 @@ public struct SessionEpisode: Sendable {
         }
     }
 
-    public mutating func disconnected(at now: Date) -> EpisodeChange? {
+    public mutating func disconnected(at now: Date, touchInterruptionAge: TimeInterval? = nil) -> EpisodeChange? {
         guard case .live = phase else { return nil }
-        phase = .interrupted(since: now)
+        // 触屏从首次遮挡计时，扣除连接判定的防抖时间。电脑保持原等待期。
+        let remaining = touchInterruptionAge.map { Self.touchReconnectWindow - max(0, $0) } ?? Self.reconnectWindow
+        phase = .interrupted(until: now.addingTimeInterval(remaining))
         return .interrupted
     }
 
@@ -51,7 +54,7 @@ public struct SessionEpisode: Sendable {
 
     /// 重连窗口过了就结束会话
     public mutating func advance(to now: Date) -> EpisodeChange? {
-        guard case .interrupted(let since) = phase, now.timeIntervalSince(since) > Self.reconnectWindow else { return nil }
+        guard case .interrupted(let deadline) = phase, now > deadline else { return nil }
         phase = .idle
         return .ended
     }

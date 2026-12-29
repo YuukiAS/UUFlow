@@ -76,7 +76,18 @@ public final class DeskSet {
         let id: ScreenID
     }
     private var workspace: Workspace?
-    private var suspended: (at: TimeInterval?, snapshot: Desk.Snapshot)?
+    private struct Suspension {
+        var since: TimeInterval
+        var confirmed = false
+        var snapshot: Desk.Snapshot
+    }
+    private var suspended: Suspension?
+    private var reportedStream: DisplayID?
+    public var touchInterruptionAge: TimeInterval? {
+        guard workspace != nil else { return nil }
+        guard let suspended, !suspended.confirmed else { return 0 }
+        return timeline.now - suspended.since
+    }
     public var onWorkspaceChange: (() -> Void)?
     private var pendingRecheck: Task<Void, Never>?
     /// 盯着退出、关窗请求的结果
@@ -285,18 +296,23 @@ public final class DeskSet {
         if workspace != nil { clearWorkspace() }
         workspace = nil
         suspended = nil
+        reportedStream = nil
         state.suspended = false
     }
 
-    public func setSessionWishes(_ incoming: [ScreenWish], owner: String?, controllers: [String]) {
+    public func setSessionWishes(_ incoming: [ScreenWish], owner: String?, controllers: [String],
+                                 streamedDisplay: DisplayID? = nil) {
         guard controllers.count == 1, let owner, let name = controllers.first else {
             state.suspended = workspace != nil
-            if !state.clearing, let workspace, suspended == nil, let desk = desks[workspace.id], !desk.invalidated {
-                suspended = (timeline.now, desk.snapshot)
+            if !state.clearing, let workspace, suspended?.confirmed != false, let desk = desks[workspace.id], !desk.invalidated {
+                workspaceGeneration += 1
+                forgetSession()
+                desk.cancelAutomaticSelection()
+                if suspended == nil { reportedStream = nil }
+                suspended = Suspension(since: timeline.now, snapshot: suspended?.snapshot ?? desk.snapshot)
                 onWorkspaceChange?()
             }
-            if suspended?.at == nil { suspended?.at = timeline.now }
-            if let at = suspended?.at, timeline.now - at > SessionEpisode.reconnectWindow { endWorkspace() }
+            if let age = touchInterruptionAge, age > SessionEpisode.touchReconnectWindow { endWorkspace() }
             setWishes([], preservingDismissals: true)
             return
         }
@@ -306,11 +322,12 @@ public final class DeskSet {
             return
         }
         let identity = Workspace(owner: owner, controller: name, id: wish.id)
-        if workspace != nil && (workspace != identity || suspended?.at.map { timeline.now - $0 > SessionEpisode.reconnectWindow } == true) {
+        if workspace != nil && (workspace != identity || (touchInterruptionAge ?? 0) > SessionEpisode.touchReconnectWindow) {
             endWorkspace()
         }
         // 已按时确认身份。重建屏幕和窗口的耗时不再消耗重连期限。
-        suspended?.at = nil
+        suspended?.confirmed = true
+        if let streamedDisplay { reportedStream = streamedDisplay }
         state.suspended = suspended != nil
         workspace = identity
         setWishes(incoming)
@@ -319,15 +336,23 @@ public final class DeskSet {
 
     /// 重连确认时屏可能还未建好。重试成功后再取走快照，恢复完成前保持遮挡。
     private func scheduleResume() {
-        guard suspended != nil, let identity = workspace, screens.display(identity.id) != nil,
+        guard suspended?.confirmed == true, let identity = workspace, let display = screens.display(identity.id),
               desks[identity.id]?.wanted == true else { return }
+        // 已明确串流到别的屏幕时，空读不能推翻错屏证据，也不能无限延长期限。
+        if let reportedStream, reportedStream != display {
+            suspended?.confirmed = false
+            desks[identity.id]?.cancelAutomaticSelection()
+            return
+        }
         let generation = workspaceGeneration
         lane.runCoalesced("resume-\(generation)") {
             guard self.workspace == identity, self.workspaceGeneration == generation,
-                  let saved = self.suspended, let desk = self.desks[identity.id],
-                  desk.wanted, !desk.invalidated, desk.state.display != nil else { return }
-            if desk.state.recent.isEmpty { await desk.resume(saved.snapshot) }
-            if self.workspaceGeneration == generation, self.suspended?.at == nil, desk.wanted {
+                  let saved = self.suspended, saved.confirmed, let desk = self.desks[identity.id],
+                  desk.wanted, !desk.invalidated, let display = desk.state.display,
+                  self.reportedStream == nil || self.reportedStream == display else { return }
+            await desk.resume(saved.snapshot)
+            if self.workspaceGeneration == generation, self.suspended?.confirmed == true, desk.wanted,
+               desk.state.display == display, self.reportedStream == nil || self.reportedStream == display {
                 self.suspended = nil
                 self.state.suspended = false
             }

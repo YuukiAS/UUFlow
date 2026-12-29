@@ -187,6 +187,70 @@ struct WorkspaceTests {
         }
     }
 
+    @Test func wrongStreamCannotUncover() async throws {
+        let rig = try Rig()
+        func send(_ names: [String], display: DisplayID? = nil) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names,
+                                     streamedDisplay: display)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(finder)
+        await send([])
+        rig.journal.clear()
+        await send(["A"], display: 99999)
+        #expect(rig.set.state.suspended)
+        #expect(!rig.journal.all.contains(where: { $0.hasPrefix("focus ") }))
+        await send([])
+        await send(["A"])
+        #expect(rig.set.state.suspended)
+        let current = try #require(rig.set.state.desks[.phone]?.display)
+        await send(["A"], display: current)
+        #expect(!rig.set.state.suspended)
+        #expect(rig.desk.state.placed?.window == finder)
+    }
+
+    @Test func streamChangesDuringResume() async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) async {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "test", controllers: names)
+            await rig.set.idle()
+        }
+        await send(["A"])
+        await rig.pull(finder)
+        await send([])
+        rig.journal.clear()
+        rig.windows.beforeList.withLock { hook in
+            hook = { [weak rig] in
+                guard let rig else { return }
+                rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"], streamedDisplay: 99999)
+            }
+        }
+        await send(["A"])
+        #expect(rig.set.state.suspended)
+        #expect(!rig.journal.all.contains(where: { $0.hasPrefix("focus ") }))
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        rig.timeline.advance(61)
+        let display = try #require(rig.set.state.desks[.phone]?.display)
+        rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"], streamedDisplay: display)
+        await rig.set.idle()
+        #expect(!rig.set.state.suspended)
+        #expect(rig.desk.state.placed == nil && rig.desk.state.listVisible)
+    }
+
+    @Test func rapidResumeWithOffscreenWindow() async throws {
+        let rig = try Rig()
+        rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"])
+        await rig.set.idle()
+        await rig.pull(finder)
+        rig.set.setSessionWishes([], owner: "test", controllers: [])
+        rig.windows.setFrame(finder.key, finderHome)
+        rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"])
+        await rig.set.idle()
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+    }
+
     @Test func firstPanelPrecedesReady() async throws {
         let rig = try Rig()
         var early = false
@@ -239,6 +303,7 @@ struct WorkspaceTests {
         await send(["A"])
         await rig.pull(ghostty)
         await send([])
+        rig.timeline.advance(58)
         rig.displays.failuresLeft = 1
         await send(["A"])
         #expect(rig.desk.state.placed?.window == ghostty)
@@ -396,7 +461,7 @@ struct WorkspaceTests {
         rig.windows.beforeList.withLock { hook in
             hook = { [weak rig] in
                 guard let rig else { return }
-                rig.timeline.advance(16)
+                rig.timeline.advance(61)
                 rig.set.setSessionWishes([rig.desk.wish], owner: "test", controllers: ["A"])
                 #expect(rig.set.state.suspended)
                 checked = true
@@ -440,6 +505,75 @@ struct WorkspaceTests {
         #expect(!rig.journal.all.contains("close 8"))
         #expect(rig.set.state.desks[.phone]?.recent.isEmpty == true)
         #expect(rig.set.state.closing.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func connectionLossInvalidatesUnsentClose(reconnectImmediately: Bool) async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "one", controllers: names)
+        }
+        send(["A"])
+        await rig.set.idle()
+        await rig.pull(finder)
+        rig.set.close(finder, from: .phone)
+        send([])
+        #expect(rig.set.state.suspended)
+        if reconnectImmediately { send(["A"]) }
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains("close 8"))
+        #expect(rig.set.state.closing.isEmpty)
+        #expect(rig.windows.window(finder.key) != nil)
+    }
+
+    @Test(arguments: [false, true])
+    func lostWindowRequiresPickerBeforeUncover(coalesced: Bool) async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "one", controllers: names)
+        }
+        send(["A"])
+        await rig.set.idle()
+        await rig.pull(ghostty)
+        await rig.pull(finder)
+        rig.set.setDesktop(true, on: .phone)
+        await rig.set.idle()
+        send([])
+        if !coalesced { await rig.set.idle() }
+        rig.windows.vanish(finder.key)
+        var uncovered = false
+        rig.set.onChange = { state in
+            guard !state.suspended, !state.clearing, !uncovered else { return }
+            uncovered = true
+            let desk = state.desks[.phone]
+            #expect(desk?.placed == nil)
+            #expect(desk?.listVisible == true)
+            #expect(desk?.desktop == false)
+        }
+        send(["A"])
+        await rig.set.idle()
+        #expect(uncovered)
+    }
+
+    @Test(arguments: [59.999, 60.0, 60.001])
+    func touchReconnectDeadline(seconds: Double) async throws {
+        let rig = try Rig()
+        func send(_ names: [String]) {
+            rig.set.setSessionWishes(names.isEmpty ? [] : [rig.desk.wish], owner: "one", controllers: names)
+        }
+        send(["A"])
+        await rig.set.idle()
+        await rig.pull(finder)
+        let start = rig.timeline.now
+        send([])
+        await rig.set.idle()
+        rig.timeline.advance(30)
+        send([])
+        rig.timeline.advance(start + seconds - rig.timeline.now)
+        send(["A"])
+        await rig.set.idle()
+        #expect(rig.desk.state.placed?.window == (seconds <= 60 ? finder : nil))
+        #expect(!rig.set.state.suspended)
     }
 
     @Test func tabletStableWhileSwitching() async throws {
@@ -613,7 +747,7 @@ struct WorkspaceTests {
         #expect(rig.desk.state.placed == nil)
         await rig.pull(finder)
         await send([])
-        rig.timeline.advance(16)
+        rig.timeline.advance(61)
         await send(["B"], "other")
         #expect(rig.desk.state.placed == nil)
         await rig.pull(ghostty)

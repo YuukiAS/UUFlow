@@ -173,7 +173,8 @@ final class AppController: Sendable {
         refreshTrust()
         screenshots.expire()
         let wallClock = Date()
-        handle(session.update(remotes.map { RemoteReading(remote: $0.identity, observation: $0.sample(wallClock: wallClock)) }, now: now))
+        let observations = remotes.map { RemoteReading(remote: $0.identity, observation: $0.sample(wallClock: wallClock)) }
+        handle(session.update(observations, now: self.now, touchInterruptionAge: desks.touchInterruptionAge))
         keepPointerOffSnugScreens()
         if now.timeIntervalSince(lastVerifyAt) >= Self.verifyInterval {
             lastVerifyAt = now
@@ -195,9 +196,9 @@ final class AppController: Sendable {
             desks.endWorkspace()
             desks.setWishes([])
         }
+        applyPlan()
         refreshKeyboard(transitions)
         receiver?.sample(session, changes: transitions)
-        applyPlan()
         desks.setRemote(session.inEpisode)
         state.update(\.connection, session.isConnected ? .connected : (session.inEpisode ? .reconnecting : .idle))
         state.update(\.controllers, session.observedControllers)
@@ -246,7 +247,7 @@ final class AppController: Sendable {
         if !state.policyFailed { self.requestedLink = nil }
     }
 
-    /// 断开后远控不再动指针，而 Snug 的屏要等重连窗口才撤。这十几秒里指针若停在 Snug 的屏上，
+    /// 断开后远控不再动指针，而 Snug 的屏要等重连窗口才撤。此时指针若停在 Snug 的屏上，
     /// 那块屏在本机看不见，就成了「鼠标找不回来」。等待期每拍看一眼：用户一动又可能滑回去；
     /// 只在断开与重连之间生效，连上马上停（issue #29）。设为主屏的那块除外：它常驻、远程结束也不撤，
     /// 指针留在上面正是设主屏的本意（重连后接着用），和撤屏时指针落到主屏一致
@@ -286,7 +287,8 @@ final class AppController: Sendable {
         if preview {
             desks.setWishes(wishes)
         } else {
-            desks.setSessionWishes(wishes, owner: session.owner?.logName, controllers: controllers)
+            desks.setSessionWishes(wishes, owner: session.owner?.logName, controllers: controllers,
+                                   streamedDisplay: session.tracked?.observation.streamedDisplay)
         }
     }
 

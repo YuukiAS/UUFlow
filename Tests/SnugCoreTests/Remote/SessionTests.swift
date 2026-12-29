@@ -55,6 +55,32 @@ struct SessionEpisodeTests {
 
 @Suite("远程会话 RemoteSession")
 struct RemoteSessionTests {
+    @Test(arguments: [59.999, 60.0, 60.001])
+    func touchDeadlineIncludesDebounce(elapsed: Double) {
+        var s = RemoteSession()
+        _ = update(&s, present("A"), 0)
+        _ = s.update([reading(absent)], now: at(1), touchInterruptionAge: 0)
+        #expect(s.update([reading(absent)], now: at(2), touchInterruptionAge: 1) == [.interrupted])
+        let changes = s.update([reading(present("A"))], now: at(1 + elapsed), touchInterruptionAge: elapsed)
+        #expect(changes == (elapsed <= 60 ? [.resumed(controllers: ["A"])] : [.ended, .began(controllers: ["A"])]))
+    }
+
+    @Test(arguments: [false, true])
+    func lateReadCannotResume(explicitEnd: Bool) {
+        var s = RemoteSession()
+        _ = s.update([reading(present("A"))], now: at(0), uptime: 100)
+        _ = s.update([reading(absent)], now: at(1), uptime: 101)
+        _ = s.update([reading(absent)], now: at(2), uptime: 102)
+        if explicitEnd { #expect(s.endNow(uptime: 103) == .ended) }
+        var delayed = present("A")
+        delayed.controllerReadStart = explicitEnd ? 102.5 : 100.5
+        #expect(s.update([reading(delayed)], now: at(4), uptime: 104).isEmpty)
+        #expect(!s.isConnected && s.observedControllers.isEmpty)
+        delayed.controllerReadStart = 104
+        _ = s.update([reading(delayed)], now: at(5), uptime: 105)
+        #expect(s.isConnected && s.observedControllers == ["A"])
+    }
+
     private func update(_ s: inout RemoteSession, _ o: RemoteObservation, _ seconds: Double) -> [SessionTransition] {
         s.update([reading(o)], now: at(seconds))
     }

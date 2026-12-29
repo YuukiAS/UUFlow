@@ -268,8 +268,10 @@ final class AppController: Sendable {
         } else {
             keyboard.update(session, changes: changes, bindings: store.config.controllerBindings)
         }
+        let previous = state.keyboard.mode
         state.update(\.keyboard, keyboard)
         state.update(\.keyboardService, keyboardOutput.update(keyboard, now: clock))
+        receiver?.keyboardChanged(previous)
         state.update(\.keyboardLink, keyboardOutput.link)
         state.update(\.helperClosed, keyboardOutput.closed && (!keyboard.active || keyboardOutput.link == .manual))
         reconcileLink()

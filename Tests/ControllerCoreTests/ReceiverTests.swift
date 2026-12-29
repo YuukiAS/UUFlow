@@ -216,6 +216,18 @@ import Testing
         }
     }
 
+    @Test func grantCannotSpanManualKeyboardChange() throws {
+        let pair = try #require(PilotPair("2143"))
+        for (active, changed, count) in [(false, false, 0), (true, true, 0), (true, false, 1)] {
+            var queue = PilotQueue(pair)
+            for (i, key) in pair.keys(13).enumerated() {
+                if i == 4 { queue.keyboardChanged(active: active, changed: changed) }
+                _ = queue.receive(key, now: i < 4 ? 300 : 530)
+            }
+            #expect(queue.count == count)
+        }
+    }
+
     @Test func inputPair() {
         var picker = InputPair()
         #expect(picker.next(current: "abc", abc: "abc", chinese: ["one", "two"]) == nil)

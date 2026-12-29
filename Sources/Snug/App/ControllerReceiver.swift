@@ -103,6 +103,15 @@ final class ControllerReceiver {
         }
     }
 
+    func keyboardChanged(_ previous: KeyboardMode) {
+        let ready = state.keyboardService == .applied && state.keyboard.mode != .off
+        guard grantedAt != nil, queue.keyboardChanged(active: ready, changed: previous != state.keyboard.mode) else { return }
+        grantedAt = nil
+        epoch += 1
+        cancelScreenshot()
+        state.controllerFeedback = nil
+    }
+
     private var authorized: Bool {
         source != nil && port != nil && !state.quitting && state.accessibilityTrusted && Pilot.now < deadline && gate.permits(UInt64(ProcessInfo.processInfo.systemUptime * 1000))
             && state.keyboardService == .applied && state.keyboard.mode != .off

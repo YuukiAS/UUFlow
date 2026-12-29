@@ -27,6 +27,14 @@ public struct PilotQueue {
         return count
     }
 
+    @discardableResult
+    public mutating func keyboardChanged(active: Bool, changed: Bool) -> Bool {
+        // 采样间隙也可能手动换档。已有序号保留，旧档的半帧和排队动作全部丢弃。
+        guard !active || changed else { return false }
+        cancel()
+        return true
+    }
+
     public mutating func cancel() {
         pair.cancel()
         waiting.removeAll()

@@ -71,7 +71,7 @@ enum Renderer {
     }
 }
 
-/// 渲染用的意图替身：什么都不做
+/// 渲染和隔离试用共用的意图替身，不接触真实设备。
 @MainActor
 final class RenderStub: AppIntents, TouchIntents, Navigation {
     func setScreenEnabled(_ id: ScreenID, _ on: Bool) {}
@@ -97,8 +97,12 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func showWindowPicker(_ id: ScreenID) { onPicker?(id) }
     func quit() {}
     func setScreenshot(_ on: Bool) {}
-    func pull(_ window: WindowInfo) {}
-    func open(_ app: AppInfo) {}
+    var onPull: ((WindowInfo) -> Void)?
+    var onList: (() -> Void)?
+    var onFold: ((Bool) -> Void)?
+    func pull(_ window: WindowInfo) { onPull?(window) }
+    var onOpen: ((AppInfo) -> Void)?
+    func open(_ app: AppInfo) { onOpen?(app) }
     func newWindow(_ app: RunningApp) {}
     func tool(_ action: WindowAction, _ tool: WindowAction.Tool) {}
     func windowMenu(_ window: WindowInfo) {}
@@ -107,9 +111,9 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func forceQuit(pid: Int32, app: String) {}
     func close(_ window: WindowInfo) {}
     func dismissNotice() {}
-    func showList() {}
+    func showList() { onList?() }
     func cancelPick() {}
-    func fold(_ folded: Bool) {}
+    func fold(_ folded: Bool) { onFold?(folded) }
     func useDesktop() {}
     func returnToPlaced() {}
     func putBack() {}

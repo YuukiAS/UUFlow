@@ -512,6 +512,9 @@ enum RenderSamples {
                     state.config.screens = allScreens
                     state.connection = .connected
                     var desk = Desk.State()
+                    state.streamedDisplay = 101
+                    desk.screen = .ready(101)
+                    desk.surface = 101
                     desk.recent = windows
                     desk.placed = Desk.Placed(window: windows[1], zoom: 2)
                     if kind == "failed" {

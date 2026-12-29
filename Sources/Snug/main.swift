@@ -5,6 +5,9 @@ import SnugCore
 import SnugSystem
 
 let receiverTrial = Bundle.main.object(forInfoDictionaryKey: "UUFlowReceiverTrial") as? Bool == true
+if !receiverTrial, CommandLine.arguments.dropFirst().elementsEqual(["--workspace-self-test"]) {
+    exit(MainActor.assumeIsolated { WorkspaceTrial.check() } ? 0 : 1)
+}
 if !receiverTrial, Bundle.main.bundleIdentifier == "com.yuukias.uuflow.trial" || CommandLine.arguments.dropFirst().first == "--keyboard-trial" {
     exit(MainActor.assumeIsolated { KeyboardTrial.run(check: CommandLine.arguments.contains("--self-test")) })
 }

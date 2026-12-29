@@ -87,6 +87,14 @@ struct PickerTests {
         status.recheck(x)
         status.checked(missing: [task])
         #expect(!status.canOpen(x) && status.canOpen(y))
+        #expect(!status.canReturn(x) && !status.canReturn(y))
+        status.windows = .partial
+        #expect(!status.canReturn(x) && status.canReturn(y))
+        status.failedReading(y)
+        #expect(!status.canReturn(y))
+        status.checked(missing: [task])
+        #expect(status.canReturn(y))
+        status.windows = .reading
         status.checked(missing: [])
         #expect(status.canOpen(x))
         #expect(!status.ready && !status.partial)

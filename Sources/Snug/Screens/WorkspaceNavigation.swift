@@ -70,7 +70,8 @@ struct WorkspaceHeader: View {
                     .accessibilityHidden(stage == .unavailable || stage == .waiting)
             }
         }
-        .padding(.trailing, 4 * scale)
+        // 独立顶栏不经过 screenPanel，也需要给平板右上角的远控菜单留出空间。
+        .padding(.trailing, (4 + (state.screen(screen)?.device.kind.topTrailingClear ?? 0)) * scale)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .disabled(stage != nil || panel.work != nil)

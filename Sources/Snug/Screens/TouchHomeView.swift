@@ -91,6 +91,10 @@ struct TouchHomeView: View {
     private static let top = "top"
     private var panel: PanelState { state.panel(screen) }
     private var config: ScreenConfig? { state.screen(screen) }
+    private struct Visit: Equatable {
+        let visible: Bool
+        let request: UUID?
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -133,14 +137,17 @@ struct TouchHomeView: View {
         .onPreferenceChange(VisibleTarget.self) { [pages] value in
             MainActor.assumeIsolated { pages.hasVisibleTarget = value }
         }
-        .onChange(of: state.requestedApp?.id) {
-            guard let request = state.requestedApp, request.screen == screen else { return }
-            tab = .running
-            selected = request.app.pid
-        }
-        .onChange(of: panel.listVisible) { _, visible in
-            confirming = nil
-            if visible { tab = panel.pickerWindows.isEmpty ? .running : .recent }
+        // 同一拍进入选窗并指定应用时，只执行一次导航，不能再被默认的最近页覆盖。
+        .onChange(of: Visit(visible: panel.listVisible, request: state.requestedApp?.id), initial: true) { before, after in
+            if before.visible != after.visible { confirming = nil }
+            guard after.visible else { return }
+            if let request = state.requestedApp, request.screen == screen {
+                tab = .running
+                selected = request.app.pid
+                state.requestedApp = nil
+            } else if !before.visible {
+                tab = panel.pickerWindows.isEmpty ? .running : .recent
+            }
         }
         .onChange(of: panel.work) { confirming = nil }
         .onChange(of: panel.retryApp) { _, app in
@@ -159,7 +166,7 @@ struct TouchHomeView: View {
     }
 
     private var recovery: AppList.Action? {
-        guard let app = panel.retryApp, catalog.loaded, panel.work == nil,
+        guard let app = panel.retryApp, catalog.progress.canReturn(app), panel.work == nil,
               let retry = AppList.recovery(app, installed: catalog.installed, running: catalog.running) else { return nil }
         if case .open = retry, !catalog.progress.ready { return nil }
         if case .pull(let window) = retry,

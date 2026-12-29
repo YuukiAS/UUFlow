@@ -72,12 +72,21 @@ package struct CatalogProgress: Equatable {
     package var ready: Bool { windows == .ready && apps == .ready }
     package var partial: Bool { windows == .partial || apps == .partial }
     private var rechecking = Set<String>()
+    private var unread = Set<String>()
     package mutating func recheck(_ app: AppInfo) {
         windows = .reading
         rechecking.insert(app.bundleID)
     }
     package mutating func checked(missing: [RunningApp]) {
-        rechecking.formIntersection(missing.map(\.app.bundleID))
+        unread = Set(missing.map(\.app.bundleID))
+        rechecking.formIntersection(unread)
+    }
+    /// 不等其余应用的异步读取完成，先撤回此应用的旧恢复入口。
+    package mutating func failedReading(_ app: AppInfo) {
+        unread.insert(app.bundleID)
+    }
+    package func canReturn(_ app: AppInfo) -> Bool {
+        windows != .reading && !unread.contains(app.bundleID) && canOpen(app)
     }
     package func canOpen(_ app: AppInfo) -> Bool { !rechecking.contains(app.bundleID) }
     package init() {}

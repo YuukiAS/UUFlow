@@ -57,7 +57,7 @@ final class AppCatalog {
 
     /// 渲染样例用：固定的内容，不刷新
     init(sample running: [RunningApp], installed: [InstalledApp], spots: [WindowKey: WindowSpot] = [:],
-         loaded: Bool = true, appStatus: CatalogProgress.Stage = .ready) {
+         loaded: Bool = true, appStatus: CatalogProgress.Stage = .ready, missing: [RunningApp] = []) {
         excluded = []
         apps = nil
         windows = nil
@@ -66,6 +66,10 @@ final class AppCatalog {
         self.spots = spots
         progress.windows = loaded ? .ready : .reading
         progress.apps = appStatus
+        if !missing.isEmpty {
+            progress.windows = .partial
+            progress.checked(missing: missing)
+        }
     }
 
     /// 露着资源库：busy 是这块屏正在放窗口、打开 App（列表被盖住）；spots 是还要每个窗口在哪块屏（电脑屏的资源库窗口）
@@ -154,12 +158,18 @@ final class AppCatalog {
                             if let item = await windows.firstWindows(app) {
                                 guard !Task.isCancelled, before == forgotten else { break }
                                 if item.complete { unread.remove(item.pid) }
-                                else { unread.insert(item.pid) }
+                                else {
+                                    unread.insert(item.pid)
+                                    progress.failedReading(app.app)
+                                }
                                 if !item.windows.isEmpty { WorkspaceClock.mark("首个窗口已确认") }
                                 if let i = running.firstIndex(where: { $0.pid == item.pid }) {
                                     if running[i] != item { running[i] = item }
                                 } else { running.append(item) }
-                            } else if !Task.isCancelled && before == forgotten { unread.insert(app.pid) }
+                            } else if !Task.isCancelled && before == forgotten {
+                                unread.insert(app.pid)
+                                progress.failedReading(app.app)
+                            }
                         }
                         guard !Task.isCancelled else { return }
                         let missing = AppList.missing(tasks, confirmed: running.filter { !unread.contains($0.pid) })
@@ -186,6 +196,7 @@ final class AppCatalog {
                     spotsFirst = false
                     guard forgotten == before else { continue }
                     let missing = AppList.missing(tasks, confirmed: fresh)
+                    progress.checked(missing: missing)
                     unread = Set(missing.map(\.pid))
                     if !unread.isEmpty { progress.windows = .partial }
                     let next = AppList.refreshed(fresh, shown: running, reorder: reorder, excluding: excluded, unavailable: missing)

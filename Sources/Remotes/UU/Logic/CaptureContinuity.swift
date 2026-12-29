@@ -25,7 +25,8 @@ package struct CaptureContinuity: Sendable {
     private var lastProof: TimeInterval?
     private var missingSince: TimeInterval?
     private var released: UInt64?
-    package var timedOut: Bool { retired && released == nil }
+    private var candidate: UInt64?
+    package var timedOut: Bool { retired && released == nil && candidate == nil && assertion == nil }
 
     package init() {}
 
@@ -39,11 +40,18 @@ package struct CaptureContinuity: Sendable {
     package mutating func sample(capture: Bool?, live: Bool, power: DisplayAssertion, now: TimeInterval) -> Bool {
         if case .held(let id) = power {
             if released == id { return false }
-            if retired && assertion == id && released == nil {
+            if candidate == id {
+                guard live || capture == true else { return false }
+                candidate = nil
+            } else if retired && assertion == id && released == nil {
                 guard live else { return false }
             } else if retired || (assertion != nil && assertion != id) {
                 // 不能用上一代的开流或在途读数给新断言作证。下一拍再接收新读数。
+                let previous = released ?? assertion
                 self = CaptureContinuity()
+                released = previous
+                candidate = id
+                retired = true
                 return false
             }
             guard assertion == id || live || capture == true else { return false }
@@ -54,7 +62,7 @@ package struct CaptureContinuity: Sendable {
             missingSince = nil
             return true
         }
-        if released != nil { return false }
+        if released != nil || candidate != nil { return false }
         if assertion != nil && power == .absent {
             missingSince = missingSince ?? now
             if let missingSince, now - missingSince >= CaptureSessionState.restartGrace {

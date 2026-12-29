@@ -32,7 +32,8 @@ class VisibleCopyTests(unittest.TestCase):
         with TemporaryDirectory() as work:
             root = Path(work)
             paths = ('Windows/src/tray.cpp', 'Windows/src/tray.hpp', 'Sources/Tray/ui.c', 'Sources/Tray/ui.h', 'scripts/controller/windows.ps1',
-                     'scripts/keyboard/package-trial.zsh', 'scripts/uuflow', 'ROADMAP.md')
+                     'scripts/keyboard/package-trial.zsh', 'scripts/uuflow', 'ROADMAP.md',
+                     'Android/res/values/strings.xml', 'Android/src/Menu.java', 'Android/README.md')
             for path in paths:
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)

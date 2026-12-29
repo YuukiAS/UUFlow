@@ -71,14 +71,17 @@ if ($LASTEXITCODE -ne 0) { throw "Pointer check exit $LASTEXITCODE" }
 
 ## Windows 被控端隔离试验
 
-构建目录中的 `UUFlowHost.exe` 独立于托盘，不随主包启动。它只接受 `--isolated`，用匿名管道接收样例帧。运行构建脚本时，`host_pipe` 让另一个进程经过控制端的按键逻辑发出一帧。接收端把样例输入源从 A 切到 B，关闭管道后回到 A。两进程使用固定的测试会话。该入口没有实际键盘、输入法、显示器和窗口操作权限。
+构建目录中的 `UUFlowHost.exe` 独立于托盘，不随主包启动。两种模式都只接收匿名管道送来的固定测试会话。控制端在另一个进程中用样例按键生成消息。接收端不会接管键盘、改变系统输入法、改屏或移动用户窗口。
 
 如需复查，进入构建脚本输出的 `obj\Release`，在 cmd 中执行以下命令。
 
 ```bat
 callbacks.exe --host-frame | UUFlowHost.exe --isolated
+callbacks.exe --workspace-frames | UUFlowHost.exe --workspace
 ```
 
-结果应为 `slot=1 input=B` 和 `restored=A applied=1`。残帧、重复帧和错序帧不会执行。写端悬挂时，接收进程从启动起等待最多 1.5 秒，归还样例并退出。测试不会改动系统状态，无需卸载。CI 另用临时 Python 虚拟环境运行 `scripts/controller/host.py`，核对两帧、损坏输入、断管和超时。
+第一条应显示 `slot=1 input=B` 和 `restored=A applied=1`。第二条依次显示 `window=2`、`window=1` 和 `restored=1 applied=2`。Windows 下第二条会创建隐藏的自有编辑框，按 16∶9 样例画面适配内容。关闭管道后核对原位置、大小、可见标志、两份草稿、选区和键盘布局，再销毁样例。其他平台只测管道、选择顺序和几何。
+
+残帧、重复帧和错序帧不会执行。写端悬挂时，接收进程从开始读管道起等待最多 1.5 秒，归还样例并退出。无需卸载。临时 Python 虚拟环境中的 `scripts/controller/host.py` 还会验证停在第二窗时断管、损坏输入和超时的恢复。
 
 Legion 与 CUHK Workstation 均需分别确认真实入站会话和独占操控权，才可接入真实显示、工作区与输入源。配对顺序只校验轮次。普通窗口标题和注入标志都不能证明是谁在控制。Legion 控制 Mac 时原来的旁路规则保持不变。

@@ -35,6 +35,21 @@ public:
 
 int main(int argc, char** argv) try {
     Fake probe;
+    if (argc == 2 && std::string_view(argv[1]) == "--workspace-frames") {
+        Controller sender(probe, "1234", "sample");
+        probe.next = Proof{tick, true};
+        sender.process(UF_REFRESH);
+        sender.process(UF_CHOICE);
+        for (int slot = 0; slot < 2; ++slot) {
+            sender.process(UF_KEY, 164, 1);
+            check(sender.process(UF_KEY, 9, 1) && sender.process(UF_KEY, 9, 0), "tab not claimed");
+            sender.process(UF_KEY, 164, 0);
+            check(sends == slot + 1 && frame == encode("1234", slot, Action::switchApplication), "wrong window frame");
+            for (auto code : frame) std::cout << code << ' ';
+            std::cout << '\n';
+        }
+        return std::cout ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--host-frame") {
         Controller sender(probe, "1234", "sample");
         probe.next = Proof{tick, true};

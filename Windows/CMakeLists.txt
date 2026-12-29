@@ -32,17 +32,21 @@ add_test(NAME callbacks COMMAND callbacks)
 add_executable(host_test tests/host.cpp)
 target_link_libraries(host_test PRIVATE routing)
 add_test(NAME inbound COMMAND host_test "${contract}/frames.txt")
-add_executable(UUFlowHost src/host.cpp)
+add_executable(UUFlowHost src/host.cpp src/workspace.cpp)
 target_link_libraries(UUFlowHost PRIVATE routing)
 add_test(NAME host_pipe COMMAND "${CMAKE_COMMAND}" "-DSENDER=$<TARGET_FILE:callbacks>"
   "-DHOST=$<TARGET_FILE:UUFlowHost>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/pipe.cmake")
-set_tests_properties(host_pipe PROPERTIES TIMEOUT 15)
+add_test(NAME workspace_pipe COMMAND "${CMAKE_COMMAND}" "-DSENDER=$<TARGET_FILE:callbacks>"
+  "-DHOST=$<TARGET_FILE:UUFlowHost>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/workspace.cmake")
+set_tests_properties(host_pipe workspace_pipe PROPERTIES TIMEOUT 15)
 
 if(WIN32)
   if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Use MSVC x64 with the Windows SDK")
   endif()
   message(STATUS "Windows SDK ${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}, MSVC ${MSVC_VERSION}")
+  target_compile_definitions(UUFlowHost PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  target_link_libraries(UUFlowHost PRIVATE user32)
   # 诊断由执行人员单独调用，不随托盘启动或装入发行包。
   add_executable(UUFlowPointer diagnostics/observe.cpp)
   target_compile_definitions(UUFlowPointer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)

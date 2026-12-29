@@ -33,7 +33,7 @@ try {
     Invoke-Checked 'ctest' @('--test-dir',$tree,'-C','Release','--no-tests=error','--output-on-failure','-V') |
         Tee-Object -Variable transcript
     $summary = $transcript -join [Environment]::NewLine
-    foreach ($test in @('contract','callbacks','identity','panel','pointer_state','touchpad_state','inbound','host_pipe')) {
+    foreach ($test in @('contract','callbacks','identity','panel','pointer_state','touchpad_state','inbound','host_pipe','workspace_pipe')) {
         if ($summary -notmatch ("Test #\d+: " + $test + "\s+\.+\s+Passed")) { throw "Missing test $test" }
         Write-Result "$test=PASS"
     }
@@ -65,7 +65,7 @@ try {
         Write-Result ($prefix + "dependents=" + ($direct -join ','))
         Write-Output ($prefix + "imports=" + ($libraries -join ','))
         if (!$direct.Count -or !$libraries.Count -or (Compare-Object $direct $libraries)) { throw 'Import lists disagree' }
-        if ($libraries -notcontains 'kernel32.dll' -or ($prefix -ne 'host.' -and $libraries -notcontains 'user32.dll')) { throw 'Incomplete import report' }
+        if ($libraries -notcontains 'kernel32.dll' -or $libraries -notcontains 'user32.dll') { throw 'Incomplete import report' }
         foreach ($dll in $libraries) {
             Write-Result ($prefix + "import=$dll")
             if ($prefix -eq 'touchpad.' -and $dll -eq 'hid.dll') { continue }

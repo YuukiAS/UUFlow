@@ -1,5 +1,6 @@
-// 仅限独立进程联调。样例会话没有任何真实输入源、窗口、显示器或发送端的句柄。
+// 仅限独立进程联调。工作区只可使用本进程创建的隐藏样例窗口。
 #include "inbound.hpp"
+#include "workspace.hpp"
 #include <cstdio>
 #include <cstring>
 #ifdef _WIN32
@@ -63,7 +64,11 @@ Read readFrame(uu::Frame& frame, uint64_t start, uint64_t& first) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2 || std::strcmp(argv[1], "--isolated") != 0) return 2;
+    if (argc != 2) return 2;
+    const bool work = std::strcmp(argv[1], "--workspace") == 0;
+    if (!work && std::strcmp(argv[1], "--isolated") != 0) return 2;
+    uu::Workspace windows;
+    if (work && !windows.open()) return 9;
     uu::Inbound host;
     const auto start = clockMs();
     const uu::Admission proof{1, 101, 202, start, true, true, false};
@@ -83,17 +88,30 @@ int main(int argc, char** argv) {
         const auto after = clockMs();
         const uint64_t offset = uint64_t(applied + 1);
         const uu::Delivery request{1, 101, 202, before + offset, after + offset, false, frame};
-        if (host.receive(request, proof, after + offset) != uu::Action::switchInputSource) {
+        auto expected = work ? uu::Action::switchApplication : uu::Action::switchInputSource;
+        if (host.receive(request, proof, after + offset) != expected) {
             status = 6;
             break;
         }
-        input = input == 'A' ? 'B' : 'A';
-        if (std::printf("slot=%d input=%c\n", ++applied, input) < 0 || std::fflush(stdout)) {
+        int written;
+        if (work) {
+            if (!windows.toggle()) { status = 9; break; }
+            written = std::printf("slot=%d window=%d\n", ++applied, windows.current());
+        } else {
+            input = input == 'A' ? 'B' : 'A';
+            written = std::printf("slot=%d input=%c\n", ++applied, input);
+        }
+        if (written < 0 || std::fflush(stdout)) {
             status = 7;
             break;
         }
     }
     host.stop(clockMs());
+    if (work) {
+        if (!windows.restore() || !windows.restored()) return 10;
+        if (std::printf("restored=%d applied=%d\n", windows.current(), applied) < 0 || std::fflush(stdout)) return 7;
+        return status;
+    }
     input = saved;
     if (std::printf("restored=%c applied=%d\n", input, applied) < 0 || std::fflush(stdout)) return 7;
     return status;

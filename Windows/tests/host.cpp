@@ -1,4 +1,5 @@
 #include "inbound.hpp"
+#include "workspace.hpp"
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -36,6 +37,11 @@ static void parity(const char* path) {
 
 int main(int argc, char** argv) try {
     CHECK(argc == 2);
+    CHECK((fit({-1920, -10, 1920, 1080}, 1024, 768) == Area{-1680, -10, 1440, 1080}));
+    CHECK((fit({0, 0, 1080, 1920}, 1920, 1080) == Area{0, 656, 1080, 607}));
+    CHECK(!fit({INT32_MAX, 0, 2, 1}, 1, 1));
+    CHECK(!fit({0, 0, 640, 480}, 0, 1));
+    CHECK(!fit({0, 0, 640, 480}, 65535, 1));
     parity(argv[1]);
     for (int i = 0; i < 13; ++i) {
         auto proof = initial;

@@ -15,6 +15,7 @@ final class ControllerReader {
     struct Snapshot: Sendable {
         var table = ControllerTable.unreadable
         var platform: KeyboardMode?
+        var localCard = false
         var fresh = true
         var started: TimeInterval?
         var completed: TimeInterval = 0
@@ -25,6 +26,7 @@ final class ControllerReader {
         var latest = Snapshot()
         var pid: pid_t?
         var generation = 0
+        var lastReveal: TimeInterval?
     }
 
     private let queue = DispatchQueue(label: "com.zephyr4123.snug.ax-reader", qos: .utility)
@@ -58,7 +60,7 @@ final class ControllerReader {
         let box = box
         queue.async {
             let started = Self.uptime()
-            let windows = autoreleasepool { UUAccessibility.windows(pid: pid) }
+            let (windows, heading) = autoreleasepool { UUAccessibility.read(pid: pid) }
             let took = Self.uptime() - started
             let tooSlow = took > Self.maxReadDuration
             if tooSlow {
@@ -66,15 +68,22 @@ final class ControllerReader {
             }
             let table = tooSlow ? .unreadable : windows.map(ControllerTable.init(windows:)) ?? .unreadable
             let snapshot = Snapshot(table: table, platform: tooSlow ? nil : windows.flatMap(ControllerTable.platform(in:)),
+                                    localCard: !tooSlow && (windows.map(ControllerTable.shouldRevealLocalPage(windows:)) ?? false),
                                     started: started, completed: started + took)
-            if !tooSlow, let windows, ControllerTable.shouldRevealLocalPage(windows: windows),
-               UUAccessibility.revealLocalControllerPage(pid: pid) {
-                Log.info("UU 本机被控详情收着，已在后台展开控制端表格")
-            }
-            box.withLock { b in
-                guard b.generation == generation else { return }
+            let reveal = box.withLock { b -> Bool in
+                guard b.generation == generation else { return false }
                 b.inFlightSince = nil
                 b.latest = snapshot
+                guard snapshot.localCard, heading != nil,
+                      b.lastReveal.map({ started - $0 >= ControllerInterfaceRecovery.retryAfter }) ?? true else { return false }
+                b.lastReveal = started
+                return true
+            }
+            if reveal, let heading, UUAccessibility.reveal(heading, valid: {
+                Self.uptime() - started <= Self.maxReadDuration && AX.isTrusted &&
+                    box.withLock { $0.generation == generation && $0.pid == pid }
+            }) {
+                Log.info("已请求展开本机被控详情，等待下一次实读")
             }
         }
     }

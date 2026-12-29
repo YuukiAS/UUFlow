@@ -18,6 +18,9 @@ package struct CaptureSessionState: Sendable {
     package static let restartGrace: TimeInterval = 3
 
     private var active = false
+    private var streams: Set<UInt64> = []
+    private var primary: UInt64?
+    private var allStopped = false
     private var pendingEndAt: Date?
     private var lastDescribed: DisplayID?
     private var captured: DisplayID?
@@ -32,13 +35,35 @@ package struct CaptureSessionState: Sendable {
         case .displayDescribed(let id):
             lastDescribed = id
         case .captureStarted:
-            if !active || stoppedSinceStart { captured = lastDescribed }
+            if let key = record.stream {
+                guard streams.insert(key).inserted else { return }
+            }
+            if !active || stoppedSinceStart {
+                captured = lastDescribed
+                primary = record.stream
+            }
+            allStopped = false
             stoppedSinceStart = false
             active = true
             pendingEndAt = nil
         case .encoderCreated:
-            pendingEndAt = nil
+            if !allStopped { pendingEndAt = nil }
         case .captureStopped, .encoderEnded:
+            if let key = record.stream, !streams.isEmpty {
+                guard streams.remove(key) != nil else { return }
+                if !streams.isEmpty {
+                    if primary == key {
+                        primary = nil
+                        captured = nil
+                        stoppedSinceStart = true
+                    }
+                    return
+                }
+                allStopped = true
+            } else if !streams.isEmpty || allStopped {
+                // 帧状态、编码摘要及重复停流没有独立的结束权。只有最后一路明确停止才开宽限。
+                return
+            }
             stoppedSinceStart = true
             if active, pendingEndAt == nil { pendingEndAt = record.date }
         case .encoderProbeEnded:
@@ -63,9 +88,15 @@ package struct CaptureSessionState: Sendable {
     /// 永远等不到「停止」，放进来会一直算推流中。server 为 nil（没在运行）时启动前的日志一条不认
     package static func resumed(history: [CaptureLogRecord], live: [CaptureLogRecord], server: pid_t?) -> CaptureSessionState {
         var state = CaptureSessionState()
-        for r in history where server != nil && r.processID == server { state.apply(r) }
-        let after = history.last?.date ?? .distantPast
-        for r in live where r.date > after { state.apply(r) }
+        guard let server else { return state }
+        let records = history.filter { $0.processID == server }
+        for r in records { state.apply(r) }
+        let after = records.last?.date ?? .distantPast
+        let overlap = records.reversed().prefix { $0.date == after }
+        for r in live where r.date >= after && (r.processID == server || r.processID == nil) {
+            if r.date == after && overlap.contains(r) { continue }
+            state.apply(r)
+        }
         return state
     }
 
@@ -73,6 +104,9 @@ package struct CaptureSessionState: Sendable {
     private mutating func settle(before date: Date) {
         if active, !isActive(at: date) {
             active = false
+            streams.removeAll()
+            primary = nil
+            allStopped = false
             pendingEndAt = nil
             captured = nil
             stoppedSinceStart = true

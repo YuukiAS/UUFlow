@@ -15,17 +15,23 @@ enum UUAccessibility {
 
     /// UU 每个窗口的界面树。没有窗口或超出上限时返回 nil
     static func windows(pid: pid_t) -> [UUElement]? {
-        let wins = windowElements(pid: pid)
-        guard !wins.isEmpty else { return nil }
-        var walk = Walk()
-        return try? wins.compactMap { try snapshot($0, walk: &walk) }
+        read(pid: pid).windows
     }
 
-    /// 只在快照已经确认左侧存在「本机被控中」卡片、详情表格却没展开时调用。
-    /// 点精确标题或离它最近、支持 AXPress 的容器；不按设备名、不碰其他设备详情。
-    static func revealLocalControllerPage(pid: pid_t) -> Bool {
-        var walk = RevealWalk()
-        return windowElements(pid: pid).contains { reveal(in: $0, ancestors: [], walk: &walk) }
+    /// 窗口与标题来自同一次遍历。控制端页收起时只允许按唯一的本机标题，不对容器或其他窗口发送操作。
+    static func read(pid: pid_t) -> (windows: [UUElement]?, heading: AXUIElement?) {
+        let wins = windowElements(pid: pid)
+        guard !wins.isEmpty else { return (nil, nil) }
+        var walk = Walk()
+        guard let windows = try? wins.compactMap({ try snapshot($0, walk: &walk) }) else { return (nil, nil) }
+        return (windows, walk.headings.count == 1 ? walk.headings.first : nil)
+    }
+
+    static func reveal(_ title: AXUIElement, valid: () -> Bool) -> Bool {
+        var raw: CFArray?
+        guard AXUIElementCopyActionNames(title, &raw) == .success, let actions = raw as? [String],
+              actions.contains(kAXPressAction), value(title) == ControllerTable.pageTitle, valid() else { return false }
+        return AXUIElementPerformAction(title, kAXPressAction as CFString) == .success
     }
 
     // MARK: AX 基础（薄封装在 SnugSystem 的 AX）
@@ -56,30 +62,7 @@ enum UUAccessibility {
         /// 从窗口到当前元素的这一串：再碰到其中一个就是环
         var path = Set<AXUIElement>()
         var count = 0
-    }
-
-    private struct RevealWalk {
-        var path = Set<AXUIElement>()
-        var count = 0
-    }
-
-    private static func reveal(in node: AXUIElement, ancestors: [AXUIElement], walk: inout RevealWalk) -> Bool {
-        guard !walk.path.contains(node), ancestors.count < maxDepth, walk.count < maxNodes else { return false }
-        walk.count += 1
-        walk.path.insert(node)
-        defer { walk.path.remove(node) }
-
-        if role(node) == kAXStaticTextRole, value(node) == ControllerTable.pageTitle {
-            for target in [node] + ancestors.reversed().prefix(4) where press(target) { return true }
-        }
-        return AX.children(node).contains { reveal(in: $0, ancestors: ancestors + [node], walk: &walk) }
-    }
-
-    private static func press(_ element: AXUIElement) -> Bool {
-        var raw: CFArray?
-        guard AXUIElementCopyActionNames(element, &raw) == .success,
-              let actions = raw as? [String], actions.contains(kAXPressAction) else { return false }
-        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+        var headings: [AXUIElement] = []
     }
 
     /// 先序抄下来。只跳过环，不按对象去重：同一个元素挂在两个父元素下就两处都抄，
@@ -91,6 +74,7 @@ enum UUAccessibility {
         walk.path.insert(node)
         defer { walk.path.remove(node) }
         let (kind, nodes) = read(node)
+        if kind == .text(ControllerTable.pageTitle) { walk.headings.append(node) }
         let children = try nodes.compactMap { try snapshot($0, walk: &walk) }
         return UUElement(kind, children)
     }

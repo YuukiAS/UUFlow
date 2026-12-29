@@ -45,6 +45,67 @@ private let stopCapture = " [INFO] -[SCStream stopCaptureWithCompletionHandler:]
 
 @Suite("推流日志 CaptureLogParser / CaptureSessionState")
 struct CaptureLogTests {
+    @Test func closingSecondaryTwiceDoesNotEndThePrimarySession() throws {
+        let parser = CaptureLogParser()
+        var state = CaptureSessionState()
+        func feed(_ second: Int, _ text: String) throws {
+            let raw = message(text, at: String(format: "16:00:%02d.000000", second), processID: 8)
+            state.apply(try #require(parser.parse(line: raw)))
+        }
+        func start(_ key: Int) -> String { startCapture.replacingOccurrences(of: "0x1", with: "0x\(key)") }
+        func stop(_ key: Int) -> String { stopCapture.replacingOccurrences(of: "0x1", with: "0x\(key)") }
+        try feed(0, scDisplay(10))
+        try feed(0, start(1))
+        try feed(1, start(2))
+        try feed(9, scDisplay(11))
+        try feed(9, start(3))
+        try feed(10, "Stopping stream due to stream frameStatus=7")
+        try feed(10, stop(3))
+        try feed(10, "VTCompressionSessionInvalidate: encoded 9 dropped 0 duration 900 [ms]")
+        try feed(10, stop(3))
+        let now = ts("16:00:35.000")
+        #expect(state.isActive(at: now))
+        #expect(state.streamingDisplay(at: now) == 10)
+        try feed(36, stop(1))
+        try feed(36, stop(2))
+        #expect(!state.isActive(at: ts("16:00:40.000")))
+        try feed(41, scDisplay(12))
+        try feed(41, start(3))
+        #expect(state.streamingDisplay(at: ts("16:00:46.000")) == 12)
+        try feed(47, stop(3))
+        #expect(!state.isActive(at: ts("16:00:51.000")))
+    }
+
+    @Test(arguments: [true, false]) func pairedStopsOutrankEncoderChurn(primaryFirst: Bool) {
+        let d = ts("21:00:00.000")
+        var s = CaptureSessionState()
+        func feed(_ t: Double, _ event: CaptureLogEvent, _ key: UInt64? = nil) {
+            s.apply(CaptureLogRecord(date: d.addingTimeInterval(t), event: event, stream: key))
+        }
+        feed(0, .displayDescribed(10))
+        feed(0, .captureStarted, 1)
+        feed(1, .captureStarted, 2)
+        feed(2, .captureStarted, 3)
+        feed(3, .captureStopped, 3)
+        feed(5, .encoderEnded(encoded: 1, dropped: 0, durationMs: 100))
+        #expect(s.isActive(at: d.addingTimeInterval(10)))
+        feed(11, .captureStopped, primaryFirst ? 1 : 2)
+        feed(11, .captureStopped, primaryFirst ? 2 : 1)
+        feed(12, .encoderCreated)
+        feed(13, .encoderProbeEnded)
+        #expect(!s.isActive(at: d.addingTimeInterval(16)))
+    }
+
+    @Test func replayAcrossProcessChangeAndEqualTimestamps() throws {
+        let parser = CaptureLogParser()
+        let begin = try #require(parser.parse(line: message(startCapture, processID: 8)))
+        let stop = try #require(parser.parse(line: message(stopCapture, processID: 8)))
+        let old = try #require(parser.parse(line: message(stopCapture, at: "19:01:44.000000", processID: 7)))
+        let later = ts("19:01:59.000")
+        #expect(!CaptureSessionState.resumed(history: [begin, old], live: [begin, stop], server: 8).isActive(at: later))
+        #expect(CaptureSessionState.resumed(history: [begin], live: [old], server: 8).isActive(at: later))
+    }
+
     @Test("逐类识别 UURemoteServer 的行")
     func classify() {
         let p = CaptureLogParser()
@@ -60,6 +121,7 @@ struct CaptureLogTests {
     @Test("不相干的行一律忽略：停流回调的报错行、别的进程、非 JSON、log 的结尾统计")
     func ignores() {
         let p = CaptureLogParser()
+        #expect(p.parse(line: message(" [ERROR] -[SCStream startCaptureWithCompletionHandler:]_block_invoke_2:995 error=Error")) == nil)
         #expect(p.parse(line: message(" [ERROR] -[SCStream stopCaptureWithCompletionHandler:]_block_invoke_2:995 error=Error Domain=x Code=-3808")) == nil)
         #expect(p.parse(line: message(" [INFO] -[SCStream startCaptureWithCompletionHandler:]:939 0x1", process: "/usr/libexec/other")) == nil)
         #expect(p.parse(line: "Filtering the log data using \"process == UURemoteServer\"") == nil)

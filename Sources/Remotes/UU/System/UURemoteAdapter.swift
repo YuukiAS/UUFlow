@@ -28,8 +28,9 @@ package final class UURemoteAdapter: RemoteAdapter {
            interfaceRecovery.shouldOpen(present: overlay || capture.active == true, controllers: table, now: wallClock) {
             UURemoteApp.openInterfaceInBackground()
         }
-        var observation = UUSignals(overlayVisible: overlay, controllers: reading.fresh ? table : .unreadable, captureActive: capture.active)
-            .observation(streamedDisplay: capture.display)
+        var signals = UUSignals(overlayVisible: overlay, controllers: reading.fresh ? table : .unreadable, captureActive: capture.active)
+        signals.localCard = reading.fresh && reading.localCard
+        var observation = signals.observation(streamedDisplay: capture.display)
         observation.keyboardPlatform = reading.platform
         observation.controllersFresh = reading.fresh
         observation.controllerReadStart = reading.started

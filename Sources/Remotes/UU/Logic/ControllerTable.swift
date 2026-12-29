@@ -92,8 +92,20 @@ package enum ControllerTable: Equatable, Sendable, CustomStringConvertible {
 
     /// 远程已经发生、左侧有「本机被控中」卡片，但详情表格收着：系统层可以只点开这张本机卡片，再沿用同一套表格识别。
     package static func shouldRevealLocalPage(windows: [UUElement]) -> Bool {
-        guard ControllerTable(windows: windows) == .unrecognized else { return false }
-        return windows.contains { $0.contains(text: pageTitle) }
+        localCardActive(windows)
+    }
+
+    /// 只认本机侧栏内紧挨标题的正数提示。它只能证明连接在场，不能代替控制端名称或平台。
+    package static func localCardActive(_ windows: [UUElement]) -> Bool {
+        func matches(_ node: UUElement) -> Bool {
+            let children = node.children
+            if let i = children.firstIndex(where: { $0.kind == .text(pageTitle) }), i + 1 < children.count,
+               case .text(let status) = children[i+1].kind, status == "当前有 1 台设备正在控制此电脑",
+               let devices = children.lastIndex(where: { $0.kind == .text("我的设备") }), devices > i+1,
+               children.dropFirst(devices+1).contains(where: { $0.kind == .text("全部设备") }) { return true }
+            return children.contains(where: matches)
+        }
+        return windows.flatMap(localTables).isEmpty && windows.contains(where: matches)
     }
 
     /// 和「本机被控中」标题直接挂在同一个元素下的表格

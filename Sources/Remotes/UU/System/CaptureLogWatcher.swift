@@ -112,7 +112,9 @@ final class CaptureLogWatcher {
         if buffered != nil {
             buffered?.append(contentsOf: records)
         } else {
-            for r in records { state.apply(r) }
+            noteServerProcess()
+            guard let serverPID else { return }
+            for r in records where r.processID == serverPID { state.apply(r) }
         }
     }
 
@@ -153,7 +155,8 @@ final class CaptureLogWatcher {
     private func finishReplay(_ history: [CaptureLogRecord]?, generation gen: Int) {
         guard gen == generation, let live = buffered else { return }
         buffered = nil
-        state = CaptureSessionState.resumed(history: history ?? [], live: live, server: serverPID)
+        noteServerProcess()
+        state = CaptureSessionState.resumed(history: history ?? [], live: live.filter { $0.processID == serverPID }, server: serverPID)
         let now = Date()
         let summary = state.isActive(at: now)
             ? "UU 正在推流（屏 \(state.streamingDisplay(at: now).map(String.init) ?? "未知")）" : "UU 没在推流"

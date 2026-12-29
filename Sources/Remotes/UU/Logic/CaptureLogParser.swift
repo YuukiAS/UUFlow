@@ -26,10 +26,14 @@ package struct CaptureLogRecord: Equatable, Sendable {
     /// 打这条日志的 UURemoteServer 进程号；读不到为 nil
     package let processID: pid_t?
 
-    package init(date: Date, event: CaptureLogEvent, processID: pid_t? = nil) {
+    /// 只在当前进程内配对采集启停，不写日志、不跨进程使用。
+    let stream: UInt64?
+
+    package init(date: Date, event: CaptureLogEvent, processID: pid_t? = nil, stream: UInt64? = nil) {
         self.date = date
         self.event = event
         self.processID = processID
+        self.stream = stream
     }
 }
 
@@ -58,12 +62,21 @@ package struct CaptureLogParser {
               let date = formatter.date(from: stamp) else { return nil }
         if let process = object["processImagePath"] as? String, !process.hasSuffix("/" + UURemote.serverProcess) { return nil }
         let processID = (object["processID"] as? Int).flatMap(pid_t.init(exactly:))
-        return Self.classify(message).map { CaptureLogRecord(date: date, event: $0, processID: processID) }
+        guard let event = Self.classify(message) else { return nil }
+        return CaptureLogRecord(date: date, event: event, processID: processID, stream: Self.stream(in: message))
+    }
+
+    private static func stream(in message: String) -> UInt64? {
+        guard let selector = message.range(of: "CaptureWithCompletionHandler:]:") else { return nil }
+        let fields = message[selector.upperBound...].split(separator: " ", maxSplits: 2)
+        guard fields.count >= 2, Int(fields[0]) != nil, fields[1].hasPrefix("0x"),
+              let object = UInt64(fields[1].dropFirst(2), radix: 16), object != 0 else { return nil }
+        return object
     }
 
     static func classify(_ message: String) -> CaptureLogEvent? {
         if message.contains("SCDisplay initWithDict:") { return displayID(in: message).map { .displayDescribed($0) } }
-        if message.contains("startCaptureWithCompletionHandler:]") { return .captureStarted }
+        if message.contains("startCaptureWithCompletionHandler:]:") { return .captureStarted }
         // 「…stopCaptureWithCompletionHandler:]_block_invoke_2…error=」是停流回调里的报错，同一次停流已经记过
         if message.contains("stopCaptureWithCompletionHandler:]:") { return .captureStopped }
         if message.contains("Stopping stream due to") { return .captureStopped }

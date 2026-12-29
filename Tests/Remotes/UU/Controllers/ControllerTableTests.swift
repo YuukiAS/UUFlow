@@ -75,8 +75,27 @@ struct ControllerTableTests {
         let collapsed = Self.window(sidebar: [Self.sidebarCard], main: [Self.text("电脑")])
         #expect(ControllerTable(windows: [collapsed]) == .unrecognized)
         #expect(ControllerTable.shouldRevealLocalPage(windows: [collapsed]))
+        var signals = UUSignals(overlayVisible: false, controllers: .unrecognized, captureActive: false)
+        signals.localCard = ControllerTable.localCardActive([collapsed])
+        let observation = signals.observation(streamedDisplay: nil)
+        #expect(observation.present)
+        #expect(observation.controllers.isEmpty)
+        #expect(observation.keyboardPlatform == nil)
+        #expect(!ControllerTable.localCardActive([Self.otherDevicePage(Self.row("A", "远程控制"))]))
         #expect(ControllerTable(windows: []) == .unrecognized)
         #expect(!ControllerTable.shouldRevealLocalPage(windows: []))
+    }
+
+    @Test func neverClickEmptyTableOrUnconfirmedHeading() {
+        for tree in [
+            Self.window(sidebar: [Self.sidebarCard], main: [], overlay: Self.localPage()),
+            Self.window(sidebar: [Self.text("本机被控中"), Self.text("当前有 0 台设备正在控制此电脑")], main: []),
+            Self.window(sidebar: [], main: [Self.text("本机被控中")]),
+            Self.window(sidebar: [Self.sidebarCard], main: [], overlay: Self.localPage(Self.row("A", "远程协助")))
+        ] {
+            #expect(!ControllerTable.shouldRevealLocalPage(windows: [tree]))
+            #expect(!ControllerTable.localCardActive([tree]))
+        }
     }
 
     @Test("names 只在认出时有内容；日志描述三态各不相同")

@@ -42,6 +42,13 @@ public final class Desk {
         public init() {}
 
         public var display: DisplayID? { screen.display }
+
+        public func railWindows(limit: Int) -> [WindowInfo] {
+            guard limit > 0 else { return [] }
+            let list = recent.suffix(limit)
+            guard let current = placed?.window, !list.contains(where: { $0.key == current.key }) else { return Array(list) }
+            return Array(list.suffix(limit - 1)) + [current]
+        }
     }
 
     public enum Pick: Equatable, Sendable {
@@ -379,7 +386,9 @@ public final class Desk {
                     return
                 }
             }
-            if !(await activate(previous)) { await restoreFocus() }
+            if await activate(previous) {
+                if zoom { await resumeZoom() }
+            } else { await restoreFocus() }
             return
         }
         guard let look = await prepare(window),
@@ -427,7 +436,7 @@ public final class Desk {
         let record = inherited ?? owed?.record ?? PlacedRecord(
             window: window.key, app: window.app, label: window.label, original: env.originalFrame(pickHome ?? look.frame),
             wasFullScreen: look.fullScreen, wasMinimized: look.minimized, bundleID: window.bundleID, title: window.title)
-        let priorWidth = saved[window.key]?.width
+        let priorWidth = saved[window.key]?.width ?? preferredSize?.width(in: screenFit)
         var next = Placement(window: window, record: record,
                              width: priorWidth.flatMap { screenFit.widths.contains($0) ? $0 : nil } ?? screenFit.baseWidth,
                              known: known, asking: !zoom)
@@ -637,10 +646,12 @@ public final class Desk {
     private var workArea: CGRect? {
         guard let size = screens.bounds(id)?.size else { return nil }
         if state.desktop { return screens.windowArea(id, withHomeBar: false) }
-        let width = screenFit.navigation(screen: size, folded: state.folded).width
-        guard width > 0 else { return screens.windowArea(id, withHomeBar: true) }
-        guard let visible = screens.windowArea(id, withHomeBar: false), visible.width > width else { return nil }
-        return visible.divided(atDistance: width, from: .minXEdge).remainder
+        let layout = screenFit.navigation(screen: size, folded: state.folded)
+        guard layout.width > 0 else { return screens.windowArea(id, withHomeBar: true) }
+        guard let visible = screens.windowArea(id, withHomeBar: false),
+              visible.width > layout.width, visible.height > layout.header else { return nil }
+        return visible.divided(atDistance: layout.width, from: .minXEdge).remainder
+            .divided(atDistance: layout.header, from: .minYEdge).remainder
     }
 
     func navigation(folded: Bool, desktop: Bool) async {
@@ -660,6 +671,36 @@ public final class Desk {
             if await fill(&current) == nil { state.notice = .windowUnresponsive(app: current.window.app) }
         }
         placement = current
+    }
+
+    var preferredSize: TouchSize?
+
+    /// 只调当前触屏。最小窗口尺寸导致实际档位偏离时，调用方必须回退。
+    func resizeCurrent(_ key: WindowKey, width: Int) async -> Bool {
+        guard behavior.touch, wanted, !invalidated, screenFit.widths.contains(width),
+              var current = placement, current.window.key == key else { return false }
+        current.width = width
+        current.settled = nil
+        let moved = await fill(&current) != nil
+        placement = current
+        return moved && current.width == width && screens.width(id) == width
+    }
+
+    /// 撤屏快照可能早于队列里实际恢复屏宽的动作，不能把未确认值带到重连。
+    func cancelPreview(_ key: WindowKey, width: Int) {
+        if key == placedWindow { placement?.width = width }
+        else { parked[key]?.width = width }
+        saved[key]?.width = width
+    }
+
+    func acceptSize(_ size: TouchSize?) {
+        preferredSize = size
+        let width = size?.width(in: screenFit) ?? screenFit.baseWidth
+        for key in parked.keys {
+            parked[key]?.width = width
+            parked[key]?.settled = nil
+        }
+        for key in saved.keys { saved[key]?.width = width }
     }
 
     private var screenFit: ScreenFit { screens.fit(id) ?? .standard }
@@ -740,6 +781,7 @@ public final class Desk {
         }
         guard stillSelected else { return }
         state.listVisible = false
+        await resumeZoom()
         WorkspaceClock.mark("首个窗口已置前")
     }
 
@@ -771,12 +813,12 @@ public final class Desk {
         }
         state.notice = .reshaped
         for key in parked.keys {
-            parked[key]?.width = screenFit.baseWidth
+            parked[key]?.width = preferredSize?.width(in: screenFit) ?? screenFit.baseWidth
             parked[key]?.settled = nil
         }
         guard var p = placement else { return }
         // 窗口要的档位按新比例从基准宽度重新找；忘掉上次挪完的样子，露出来时一定重新铺
-        p.width = screenFit.baseWidth
+        p.width = preferredSize?.width(in: screenFit) ?? screenFit.baseWidth
         p.settled = nil
         if !state.listVisible {
             Log.info("换了比例，\(p.window.label) 按新比例重新铺满")
@@ -802,6 +844,118 @@ public final class Desk {
         }
         handOver(key)
         return true
+    }
+
+    /// 列表中的全屏原窗可能从未搬到触屏。先把退出全屏的回退责任交给同一份还原账。
+    func rememberFullScreen(_ window: WindowInfo, look: WindowLook) -> Bool {
+        guard look.fullScreen, record(for: window.key) == nil, ledger(for: window.key).pending() == nil else { return false }
+        let record = PlacedRecord(window: window.key, app: window.app, label: window.label,
+                                  original: env.originalFrame(look.frame), wasFullScreen: true,
+                                  bundleID: window.bundleID, title: window.title)
+        guard write(record) else { return false }
+        parked[window.key] = Placement(window: window, record: record, width: screenFit.baseWidth, asking: true)
+        return true
+    }
+
+    func rememberWindowedFrame(_ key: WindowKey, frame: CGRect) -> Bool {
+        guard var p = parked[key], p.record.wasFullScreen else { return false }
+        p.record.original = env.originalFrame(frame)
+        parked[key] = p
+        return write(p.record)
+    }
+
+    func takeOverPrompt(_ key: WindowKey) {
+        if key == placedWindow {
+            placement?.asking = false
+            placement?.settled = nil
+        } else {
+            parked[key]?.asking = false
+            parked[key]?.settled = nil
+        }
+    }
+
+    /// 当前应用尚未回答是否关闭。先归位，让它记住原尺寸，但保留工作区与原始还原记录。
+    func prepareClose(_ key: WindowKey) async -> Bool {
+        guard var p = key == placedWindow ? placement : parked[key] else { return false }
+        let left = await putBack(p.record, restoringState: false, keepRecord: true)
+        if let left { p.record = left }
+        else { p.record.zoom = 0 }
+        p.settled = nil
+        p.closeButton = nil
+        if key == placedWindow {
+            placement = p
+            state.closeButton = nil
+        } else { parked[key] = p }
+        return left == nil
+    }
+
+    /// 主动关闭已经得到确认，不能把同一应用后来打开的窗口当成它的替代。
+    func completedClose(_ key: WindowKey) async {
+        guard record(for: key) != nil else { return }
+        let revision = selectionRevision
+        var next: Placement?
+        if key == placedWindow, !state.listVisible, let bounds = screens.bounds(id), !parked.isEmpty {
+            let focus = await windows.focusedWindow()
+            let visible = await windows.windows(in: bounds)
+            guard screens.bounds(id) == bounds, selectionRevision == revision, !invalidated else { return }
+            // 不依最近使用顺序猜前台，尤其不能把藏起或已经移到外屏的停放窗拉回来。
+            if let focus, visible[focus] != nil { next = parked[focus] }
+            else if visible.count == 1, let only = visible.keys.first { next = parked[only] }
+        }
+        cancelAutomaticSelection()
+        settleRecord(ledger(for: key))
+        handOver(key, showList: next == nil)
+        if let next { followManaged(next) }
+    }
+
+    /// 临时放置原应用的询问后，回到原来的列表或原先置前的窗口，不激活外屏窗口。
+    func restorePromptSelection(anchor: WindowKey?, list: Bool) async {
+        if let anchor, let previous = parked[anchor] { followManaged(previous) }
+        state.listVisible = list || placement == nil
+        await matchWidth()
+    }
+
+    /// 别的屏仍持有文稿及原位记录。仅临时展示它的保存提示，不把它加入本屏的最近窗口。
+    func presentBorrowedPrompt(_ window: WindowInfo) async -> Bool {
+        guard stillSelected, let area = workArea, await moveOnto(window, area) != nil,
+              stillSelected, await windows.focus(window.key), stillSelected else { return false }
+        state.listVisible = false
+        return true
+    }
+
+    /// 取消或拒绝后只恢复仍由本屏持有的原窗。不能因为一次失焦把其他屏的前台抢回来。
+    func resumeAfterClose(_ key: WindowKey, zoom: Int, valid: @escaping () -> Bool) async -> Bool {
+        pickValid = valid
+        defer { pickValid = nil }
+        guard valid(), wanted, !invalidated, var p = key == placedWindow ? placement : parked[key] else { return true }
+        guard await stillExists(key), await windows.isShown(key), valid() else { return true }
+        p.asking = false
+        p.pendingZoom = zoom == 0 ? nil : zoom
+        if key != placedWindow {
+            // 准备关闭时已放回原位。停放窗也要回到原屏，但不要改动前台窗口或屏幕宽度。
+            guard let area = workArea, let frame = await moveOnto(p.window, area), valid() else { return false }
+            p.settled = frame
+            p.record.filled = frame
+            p.closeButton = await windows.closeButton(key).map {
+                CloseButton(frame: $0, window: key.id, windowFrame: frame)
+            }
+            guard valid(), write(p.record) else { return false }
+            parked[key] = p
+            return true
+        }
+        guard await fill(&p) != nil, valid(), key == placedWindow else { return false }
+        placement = p
+        await resumeZoom()
+        return true
+    }
+
+    private func resumeZoom() async {
+        guard let p = placement, let zoom = p.pendingZoom, !p.asking, stillSelected,
+              await windows.askingWindow(of: p.window.key.pid) == nil,
+              await windows.focusedWindow() == p.window.key, stillSelected, placedWindow == p.window.key else { return }
+        let delta = zoom - zoomOwner(for: p).source.record.zoom
+        if delta != 0, await !changeZoom(by: delta) { return }
+        if placedWindow == p.window.key { placement?.pendingZoom = nil }
     }
 
     func returnWindows(of pid: Int32) async -> Bool {
@@ -858,7 +1012,7 @@ public final class Desk {
     /// 原来全屏的恢复全屏、原来最小化的再最小化。放回了就销账、窗口确实没了就转成留下的账，返回 nil；
     /// 窗口还在却缩不回、挪不动（App 没响应、没有权限）就留着记录（下次放窗口或下次启动再放），返回留下的这条
     @discardableResult
-    func putBack(_ record: PlacedRecord, restoringState: Bool = true) async -> PlacedRecord? {
+    func putBack(_ record: PlacedRecord, restoringState: Bool = true, keepRecord: Bool = false) async -> PlacedRecord? {
         var record = record
         let zoom = record.zoom
         if zoom != 0 {
@@ -891,7 +1045,7 @@ public final class Desk {
             await windows.setMinimized(record.window, true)
             guard await windows.look(record.window)?.minimized == true else { return await stuckOrGone(record, "未恢复最小化") }
         }
-        settleRecord(ledger(for: record.window))
+        if !keepRecord { settleRecord(ledger(for: record.window)) }
         let restored = !restoringState ? "" : record.wasFullScreen ? "并恢复全屏" : record.wasMinimized ? "并最小化" : ""
         Log.info("\(record.label) 已放回原位\(restored)\(zoom != 0 ? "，字号缩回 \(zoom) 级" : "")")
         return nil
@@ -1094,6 +1248,7 @@ public final class Desk {
 
     /// 字大 / 字小一级，并记到这个 App 名下
     func zoom(by delta: Int) async {
+        placement?.pendingZoom = nil
         if await changeZoom(by: delta), let p = placement, let bundle = p.window.bundleID {
             env.zoomBook.remember(zoomOwner(for: p).source.record.zoom, for: bundle)
             env.saveZoomBook()
@@ -1215,5 +1370,6 @@ private struct Placement {
     var known: Set<WindowKey> = []
     /// 在问用户的窗口（挂着「要存储吗」）：不调字号，也不拦它的关闭按钮
     var asking = false
+    var pendingZoom: Int?
     var closeButton: CloseButton?
 }

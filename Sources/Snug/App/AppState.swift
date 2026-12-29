@@ -37,6 +37,7 @@ final class AppState {
     /// 各块屏上的状态（DeskSet 写）
     var desks = DeskSet.State()
     var workspaceRevision = 0
+    var requestedApp: WindowAction?
     /// 手势翻译要开却没开起来（建事件监听失败）
     var gesturesFailed = false
     var accessibilityTrusted = false
@@ -106,7 +107,7 @@ final class AppState {
 
     /// 打开菜单和点下菜单项之间可能发生换手，执行时必须再核对。
     func touchMenuTarget(on display: DisplayID?) -> TouchMenuTarget? {
-        guard connection == .connected || previewing, !desks.suspended, !desks.clearing,
+        guard connection == .connected || previewing, desks.action == nil, !desks.suspended, !desks.clearing,
               !quitting, screenshotOverlay?.isCropping != true else { return nil }
         let clicked = display.flatMap { screenID(on: $0) }
         guard let id = clicked ?? watchedScreen, let desk = desks.desks[id],
@@ -180,6 +181,9 @@ protocol TouchIntents: AnyObject, Sendable {
     /// 点一个 App：在跑且有窗口就放最近用过的那个，否则打开它、等新窗口出来再放（见 AppList.action）
     func open(_ app: AppInfo)
     func newWindow(_ app: RunningApp)
+    func tool(_ action: WindowAction, _ tool: WindowAction.Tool)
+    func windowMenu(_ window: WindowInfo)
+    func respond(_ action: WindowAction, _ stage: WindowAction.Stage?)
     func quit(_ app: RunningApp)
     func forceQuit(pid: Int32, app: String)
     func close(_ window: WindowInfo)

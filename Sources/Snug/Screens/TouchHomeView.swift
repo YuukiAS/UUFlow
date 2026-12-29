@@ -108,8 +108,6 @@ struct TouchHomeView: View {
     /// 在等再点一下确认的：退出哪个 App、关哪个窗口、退出这块屏。同一时刻只有一个；
     /// 有了别的动作、换了页、收起了列表就作废，防误触要的是连着按两下
     enum Confirm: Equatable {
-        case quit(Int32)
-        case close(WindowKey)
         case dismissScreen
         case cancelMain
     }
@@ -162,6 +160,11 @@ struct TouchHomeView: View {
         .onPreferenceChange(VisibleTarget.self) { [pages] value in
             MainActor.assumeIsolated { pages.hasVisibleTarget = value }
         }
+        .onChange(of: state.requestedApp?.id) {
+            guard let request = state.requestedApp, request.screen == screen else { return }
+            tab = .running
+            selected = request.app.pid
+        }
         .onChange(of: panel.listVisible) { confirming = nil }
         .onChange(of: panel.work) { confirming = nil }
         .confirmationDialog(WorkspaceText.mode, isPresented: $choosingMode) {
@@ -192,7 +195,7 @@ struct TouchHomeView: View {
             .padding(.horizontal, 12)
             .background(Color(nsColor: .windowBackgroundColor))
         } else {
-            WorkspaceNavigation(screen: screen, state: state, intents: intents, side: false, home: true)
+            WorkspaceNavigation(screen: screen, state: state, intents: intents, side: false, catalog: catalog, home: true)
         }
     }
 

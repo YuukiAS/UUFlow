@@ -94,8 +94,10 @@ public final class AppService: AppControl {
         }
     }
 
-    public func quit(pid: Int32) async -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return true }
+    public func quit(pid: Int32, permit: WindowPermit?) async -> Bool {
+        guard let permit, permit.action.stage == .quit, permit.action.app.pid == pid,
+              let app = NSRunningApplication(processIdentifier: pid), app.launchDate == permit.original.launch,
+              WindowService.claim(permit, pid: pid), !app.isTerminated else { return false }
         guard app.terminate() else {
             Log.warn("退出请求没发出去（pid \(pid)）")
             return false
@@ -103,8 +105,10 @@ public final class AppService: AppControl {
         return true
     }
 
-    public func forceQuit(pid: Int32) async -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return true }
+    public func forceQuit(pid: Int32, permit: WindowPermit?) async -> Bool {
+        guard let permit, permit.action.stage == .force, permit.action.app.pid == pid,
+              let app = NSRunningApplication(processIdentifier: pid), app.launchDate == permit.original.launch,
+              WindowService.claim(permit, pid: pid), !app.isTerminated else { return false }
         guard app.forceTerminate() else {
             Log.warn("强制退出请求没发出去（pid \(pid)）")
             return false

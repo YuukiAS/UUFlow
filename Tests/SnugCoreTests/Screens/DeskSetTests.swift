@@ -41,6 +41,64 @@ private extension Rig {
 @Suite("多块屏 DeskSet")
 @MainActor
 struct DeskSetTests {
+    @Test(arguments: [false, true], [false, true])
+    func promptFromSecondScreen(save: Bool, parked: Bool) async throws {
+        let rig = try Rig()
+        await rig.readyTwo()
+        await rig.pull(finder)
+        rig.set.pull(ghostty, on: second)
+        await rig.set.idle()
+        let originalZoom = rig.set.state.desks[second]?.placed?.zoom
+        if parked {
+            rig.set.pull(notes, on: second)
+            await rig.set.idle()
+        }
+        let before = rig.windows.window(ghostty.key)?.frame
+        rig.set.showList(on: .phone)
+        await rig.set.idle()
+        rig.windows.front.withLock { $0 = finder.key }
+        rig.windows.onClose(ghostty.key, .asks(after: 20, save: save))
+        rig.set.beginAction(.close, on: .phone, window: ghostty)
+        await rig.set.idle()
+        rig.journal.clear()
+        var displayed = false
+        let movedTooSoon = Locked(false)
+        rig.set.onChange = { [weak rig] state in
+            guard let rig, !displayed, state.action?.stage == .waiting,
+                  state.desks[.phone]?.work == nil, state.desks[.phone]?.listVisible == false else { return }
+            displayed = true
+            let start = rig.timeline.now
+            rig.windows.onMove { [timeline = rig.timeline] key in
+                if key == ghostty.key && timeline.now - start < 10 { movedTooSoon.withLock { $0 = true } }
+            }
+            rig.set.displaysChanged()
+        }
+        rig.set.respond(to: try #require(rig.set.state.action), choosing: .sending)
+        await rig.set.idle()
+        #expect(displayed)
+        #expect(!movedTooSoon.withLock { $0 })
+        rig.set.verifyPlacement()
+        await rig.set.idle()
+        #expect(rig.journal.all.contains("focus 7"))
+        #expect(rig.placed(on: .phone)?.key == finder.key)
+        #expect(rig.desk.state.listVisible)
+        #expect(rig.leftBehind.isEmpty)
+        #expect(rig.placed(on: second)?.key == (parked ? notes.key : save ? nil : ghostty.key))
+        #expect(rig.windows.window(ghostty.key)?.frame == (save ? nil : before))
+        #expect(rig.set.state.desks[.phone]?.recent.contains(ghostty) == false)
+        if parked && !save {
+            rig.windows.front.withLock { $0 = ghostty.key }
+            rig.windows.blockZoom()
+            rig.set.pull(ghostty, on: second)
+            await rig.set.idle()
+            rig.windows.blockZoom(false)
+            rig.set.pull(ghostty, on: second)
+            await rig.set.idle()
+            #expect(rig.set.state.desks[second]?.closeButton?.window == ghostty.key.id)
+            #expect(rig.set.state.desks[second]?.placed?.zoom == originalZoom)
+        }
+    }
+
     @Test(arguments: [false, true]) func sharedZoomAcrossScreens(failMove: Bool) async throws {
         let rig = try Rig()
         let a = WindowInfo(key: WindowKey(pid: 22, id: 32), app: "Zed", bundleID: "dev.zed.Zed", title: "A")

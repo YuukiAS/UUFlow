@@ -20,6 +20,23 @@ private func scrolls(_ r: TouchResponse) -> [ScrollStep] {
 
 @Suite("手势翻译 TouchTranslator")
 struct TouchTranslatorTests {
+    @Test func invalidActionCannotReplayLongPressOrDrag() {
+        var initial = phone
+        initial.actionID = UUID()
+        for later in [phone, nil, initial] {
+            var t = TouchTranslator()
+            _ = t.handle(input(.press, 100, 300, 0), in: initial)
+            let moved = t.handle(input(.drag, 190, 300, 0.65), in: later)
+            #expect(!moved.passOriginal && moved.commands.isEmpty)
+            let finished = t.handle(input(.release, 190, 300, 0.8), in: phone)
+            #expect(!finished.passOriginal && finished.commands.isEmpty)
+        }
+        var delayed = TouchTranslator()
+        _ = delayed.handle(input(.press, 100, 300, 0), in: initial)
+        let response = delayed.handle(input(.release, 100, 300, 0.8), in: initial)
+        #expect(!response.passOriginal && response.commands.isEmpty)
+    }
+
     @Test("参数和 iOS 一致：防抖 10 点，按住 0.5 秒算长按")
     func constants() {
         #expect(TouchTranslator.slop == 10)

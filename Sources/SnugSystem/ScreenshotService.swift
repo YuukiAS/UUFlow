@@ -21,7 +21,9 @@ public final class ScreenshotService: ScreenshotControl {
             Log.warn("截窗口 #\(window.id)：列不出可截的窗口：\(error)")
             throw trusted ? .unavailable : .noPermission
         }
-        guard let target = content.windows.first(where: { $0.windowID == window.id }) else { throw .windowGone }
+        guard let target = content.windows.first(where: {
+            $0.windowID == window.id && $0.owningApplication?.processID == window.pid
+        }) else { throw .windowGone }
         let filter = SCContentFilter(desktopIndependentWindow: target)
         // 窗口的点尺寸乘屏幕倍率：截出来就是 Retina 原画，不是放大过的
         let scale = CGFloat(filter.pointPixelScale)

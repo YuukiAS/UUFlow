@@ -137,11 +137,11 @@ public struct ScreenFit: Equatable, Sendable, CustomStringConvertible {
     }
 
     /// AppKit 导航和 AX 可用区共用同一条边界。客户机软键盘没有可信占位信号。
-    public func navigation(screen: CGSize, folded: Bool) -> (width: CGFloat, scale: CGFloat) {
+    public func navigation(screen: CGSize, folded: Bool) -> (width: CGFloat, scale: CGFloat, header: CGFloat) {
         let client = viewport ?? screen
         let scale = max(1, screen.height / max(client.height, 1))
         let logical = Self.railWidth(screen: client, folded: folded, tablet: tablet)
-        return ((logical * scale).rounded(), scale)
+        return ((logical * scale).rounded(), scale, logical > 0 ? (48 * scale).rounded() : 0)
     }
 
     public static func railWidth(screen: CGSize, folded: Bool, tablet: Bool = false) -> CGFloat {

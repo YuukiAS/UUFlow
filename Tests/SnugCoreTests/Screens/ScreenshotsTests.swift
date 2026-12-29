@@ -199,6 +199,23 @@ struct ScreenshotsTests {
         #expect(shooter.clipboard == FakeShooter.shot)
     }
 
+    @Test(arguments: [true, false])
+    func lateImageAfterLeavingCrop(_ finish: Bool) async {
+        await shots.take(ghostty, on: .phone)
+        shooter.results = [.success(CapturedImage(png: Data([8]), pixelWidth: 10, pixelHeight: 20))]
+        shooter.holding = true
+        let taking = Task { await shots.take(ghostty, on: .phone) }
+        await settle()
+        shots.openCrop()
+        if finish { shots.finishCrop(CGRect(x: 0, y: 0, width: 0.5, height: 0.5)) }
+        else { shots.cancelCrop() }
+        let previous = shooter.clipboard
+        shooter.release()
+        await taking.value
+        #expect(shooter.clipboard == previous)
+        #expect(shots.overlay == (finish ? .notice(.cropped) : .preview(FakeShooter.shot)))
+    }
+
     @Test("裁剪中截完的一张不打断裁剪，也不改剪贴板")
     func captureDuringCrop() async {
         await shots.take(ghostty, on: .phone)

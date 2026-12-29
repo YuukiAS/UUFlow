@@ -26,7 +26,6 @@ struct AppCard: View {
     let intents: any TouchIntents
 
     private var quitting: Bool { panel.quitting.contains(app.pid) }
-    private var askingQuit: Bool { confirming == .quit(app.pid) }
     /// 这个 App 放在这块屏上的窗口
     private var placed: Desk.Placed? { panel.placed.flatMap { $0.window.key.pid == app.pid ? $0 : nil } }
 
@@ -62,7 +61,6 @@ struct AppCard: View {
     }
 
     private var subtitle: String {
-        if askingQuit { return "退出 \(app.app.name)？" }
         if quitting { return "正在退出" }
         return app.windowSummary
     }
@@ -70,13 +68,11 @@ struct AppCard: View {
     @ViewBuilder private var actions: some View {
         if quitting {
             ProgressView().controlSize(.small).frame(width: TouchTokens.Size.touchTarget)
-        } else if askingQuit {
-            ConfirmButtons(title: "退出", confirming: $confirming) { intents.quit(app) }
         } else {
             HStack(spacing: TouchTokens.Space.s) {
                 RoundButton(symbol: "macwindow.badge.plus", label: "新建窗口") { intents.newWindow(app) }
                 if AppList.canQuit(app.app) {
-                    RoundButton(symbol: "xmark.app", label: "退出") { confirming = .quit(app.pid) }
+                    RoundButton(symbol: "xmark.app", label: "退出") { confirming = nil; intents.quit(app) }
                 }
             }
         }
@@ -94,7 +90,6 @@ private struct WindowRow: View {
     @Binding var confirming: TouchHomeView.Confirm?
     let intents: any TouchIntents
 
-    private var askingClose: Bool { confirming == .close(window.key) }
 
     var body: some View {
         HStack(spacing: TouchTokens.Space.s) {
@@ -104,15 +99,13 @@ private struct WindowRow: View {
                         .font(TouchTokens.Font.headline.font.weight(.regular))
                         .foregroundStyle(pending || isPlaced ? TouchTokens.Color.tint : .secondary)
                         .frame(width: TouchTokens.Size.listIcon)
-                    Text(askingClose ? "关闭此窗口？" : window.displayTitle)
+                    Text(window.displayTitle)
                         .font(TouchTokens.Font.body.font)
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if !askingClose {
-                        if isPlaced { Tag(text: onScreen.text, color: TouchTokens.Color.tint) }
-                        if window.minimized { Tag(text: "已最小化", color: .secondary) }
-                    }
+                    if isPlaced { Tag(text: onScreen.text, color: TouchTokens.Color.tint) }
+                    if window.minimized { Tag(text: "已最小化", color: .secondary) }
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -134,10 +127,8 @@ private struct WindowRow: View {
                 ProgressView().controlSize(.small)
                 Text("正在关闭").font(TouchTokens.Font.label.font).foregroundStyle(.primary.opacity(0.78))
             }
-        } else if askingClose {
-            ConfirmButtons(title: "关闭", confirming: $confirming) { intents.close(window) }
         } else {
-            Button { confirming = .close(window.key) } label: {
+            Button { confirming = nil; intents.close(window) } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(TouchTokens.Font.headline.font.weight(.regular))
                     .foregroundStyle(.primary.opacity(0.7))

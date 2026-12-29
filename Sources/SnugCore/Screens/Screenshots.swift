@@ -147,6 +147,9 @@ public final class Screenshots {
     /// 点缩略图：进裁剪，不再到点收起
     public func openCrop() {
         guard case .preview(let image) = overlay else { return }
+        // 已进入上一张的裁剪。即使在慢截图回来前就按了完成或取消，也不能让它覆盖剪贴板。
+        serial += 1
+        capturing = nil
         set(.cropping(image), on: screen)
     }
 

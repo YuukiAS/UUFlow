@@ -132,11 +132,42 @@ final class AppController: Sendable {
         desks.onWorkspaceChange = { [weak self] in
             self?.catalog.reset()
             self?.screenshots.dismiss()
+            self?.state.requestedApp = nil
             self?.state.workspaceRevision += 1
         }
         desks.onChange = { [weak self] desks in self?.desksChanged(desks) }
         desks.onGone = { [weak self] gone in self?.catalog.forget(gone) }
-        touch.onCloseWindow = { [weak self] window in self?.desks.closePlaced(window: window) }
+        desks.rememberSize = { [weak self] name, screen, choice in
+            guard let self, session.observedControllers == [name], let rule = store.config.binding(for: name),
+                  rule.screen == screen, let index = store.config.controllerBindings.firstIndex(of: rule) else { return false }
+            if rule.touchSize == choice { return true }
+            return changeConfig("触屏显示大小") { $0.controllerBindings[index].touchSize = choice }
+        }
+        desks.onWindowTool = { [weak self] action, tool in
+            guard let self else { return }
+            let controls = ScreenIntents(id: action.screen, app: self)
+            switch tool {
+            case .newWindow: controls.newWindow(action.app)
+            case .siblings:
+                state.requestedApp = action
+                controls.showList()
+            case .zoom(let delta): controls.zoom(by: delta)
+            case .screenshot: controls.takeScreenshot()
+            default: break
+            }
+        }
+        desks.mayRequestAction = { [weak self] display in
+            guard let self else { return false }
+            return !inputBlocked && state.connection == .connected && state.streamedDisplay == display && !state.previewing
+        }
+        touch.onCloseWindow = { [weak self] region in
+            guard let self, region.workspaceRevision == state.workspaceRevision,
+                  let display = state.streamedDisplay, region.display == display, let id = state.screenID(on: display),
+                  let desk = state.desks.desks[id], !desk.listVisible,
+                  let window = desk.placed?.window, window.key == region.target,
+                  region.closeButton == desk.closeButton, region.closeButton?.window == window.key.id else { return }
+            desks.beginAction(.close, on: id, window: window)
+        }
         screenshots.onChange = { [weak self] overlay in self?.screenshotChanged(overlay) }
         desks.onTopologyChange = { [weak self] in
             guard let self else { return }
@@ -153,6 +184,7 @@ final class AppController: Sendable {
                 guard let self, !preview, !state.quitting else { return }
                 receiver?.stop()
                 inputBlocked = true
+                desks.verifyAction()
                 keyboard.suspend()
                 state.update(\.keyboard, keyboard)
                 state.update(\.keyboardService, keyboardOutput.update(keyboard, now: Date()))
@@ -199,8 +231,10 @@ final class AppController: Sendable {
         let reading = session.tracked?.observation
         inputBlocked = reading?.inputSuspended == true
         if reading != nil { lastKeyboardSample = wallClock }
+        if reading?.streamedDisplay != state.streamedDisplay || inputBlocked { screenshots.dismiss() }
         handle(transitions)
         keepPointerOffSnugScreens()
+        if state.desks.action != nil { desks.verifyAction() }
         if now.timeIntervalSince(lastVerifyAt) >= Self.verifyInterval {
             lastVerifyAt = now
             desks.verifyPlacement()
@@ -378,7 +412,17 @@ final class AppController: Sendable {
         let covered: [(id: ScreenID, region: TouchRegion)] = store.config.gestures ? state.desks.desks.compactMap { id, desk in
             guard id != cropping, !desk.desktop, !state.desks.clearing, !state.desks.suspended, desk.behavior.touch, let display = desk.display else { return nil }
             // 窗口露着时才拦它的关闭按钮：列表盖着时那个位置是列表
-            return (id, TouchRegion(screen: CGDisplayBounds(display), closeButton: desk.listVisible ? nil : desk.closeButton))
+            let action = state.desks.action.flatMap { $0.screen == id && $0.stage != .waiting ? $0.id : nil }
+            let editing = action != nil && state.desks.action?.stage == .editing
+            let hidden = desk.listVisible || (action != nil && !editing)
+            var region = TouchRegion(screen: CGDisplayBounds(display), closeButton: hidden ? nil : desk.closeButton)
+            region.display = display
+            region.listVisible = desk.listVisible
+            region.workspaceRevision = state.workspaceRevision
+            region.actionID = action
+            region.editingDocument = editing
+            region.target = desk.placed?.window.key
+            return (id, region)
         } : []
         let ids = Set(covered.map(\.id))
         if ids != gestureScreens {

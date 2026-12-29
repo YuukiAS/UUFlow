@@ -59,7 +59,10 @@ final class ScreenWindows {
     private var list: TouchPanel?
     private var homeBar: TouchPanel?
     private var rail: TouchPanel?
+    private var header: TouchPanel?
     private var mask: TouchPanel?
+    private var actionPanel: TouchPanel?
+    private var shownAction: UUID?
     private var railScale: CGFloat = 0
     private var revision = -1
     /// 截图后浮在小横条上方的那一块（缩略图或提示），和它此刻显示的是什么
@@ -97,6 +100,7 @@ final class ScreenWindows {
         withObservationTracking {
             _ = state.desks.desks[id]
             _ = state.desks.quitting
+            _ = state.desks.action
             _ = state.workspaceRevision
             _ = state.desks.clearing
             _ = state.desks.suspended
@@ -123,6 +127,7 @@ final class ScreenWindows {
     /// 换手同步盖住旧内容。下一次视图刷新完成前，不因拆换导航撤下遮挡。
     func cover() {
         guard !closed, let id = state.panel(id).display ?? state.desks.desks[id]?.surface, let screen = Screens.screen(for: id) else { return }
+        dismissAction()
         if mask == nil {
             let shield = TouchPanel(content: NSHostingView(rootView: Text(WorkspaceText.confirming)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(TouchTokens.Color.background)))
@@ -173,10 +178,13 @@ final class ScreenWindows {
         let width = layout.width
         if layout.scale != railScale {
             railScale = layout.scale
-            rail?.contentView = Self.railView(id: id, state: state, intents: intents, scale: layout.scale)
+            header?.contentView = Self.headerView(id: id, state: state, intents: intents, scale: layout.scale)
+            rail?.contentView = Self.railView(id: id, state: state, catalog: catalog, intents: intents, scale: layout.scale)
         }
         if width > 0 {
-            rail?.setFrame(screen.visibleFrame.divided(atDistance: width, from: .minXEdge).slice, display: true)
+            let panes = screen.visibleFrame.divided(atDistance: width, from: .minXEdge)
+            rail?.setFrame(panes.slice, display: true)
+            header?.setFrame(panes.remainder.divided(atDistance: layout.header, from: .maxYEdge).slice, display: true)
         }
 
         let showList = panel.listVisible
@@ -221,8 +229,11 @@ final class ScreenWindows {
             homeBar.orderOut(nil)
             rail?.orderOut(nil)
         }
+        if !showList, !cropping, width > 0 { header?.orderFrontRegardless() }
+        else { header?.orderOut(nil) }
         updateOverlay(on: screen, hidden: showList)
         updateCrop(on: screen)
+        updateAction(on: screen, hasHeader: width > 0 && !showList)
     }
 
     /// 截图后的浮层：缩略图靠左、正在相机键上方（点它进裁剪），提示居中（不拦点击）。
@@ -275,13 +286,53 @@ final class ScreenWindows {
         panel.orderFrontRegardless()
     }
 
+    /// 使用独立窗口遮挡工作区。原应用显示自己的提示时立即让出键盘与鼠标。
+    private func updateAction(on screen: NSScreen, hasHeader: Bool) {
+        guard let action = state.desks.action, action.screen == id, action.stage != .waiting else {
+            dismissAction()
+            return
+        }
+        let panel = actionPanel ?? TouchPanel(content: NSView(), opaque: false)
+        // 预览仍须覆盖整屏，不能让顶栏以外的点击落到原应用关闭按钮。
+        let fit = state.panel(id).actualFit ?? state.screen(id).map(ScreenPlan.fit(of:)) ?? .standard
+        let editing = action.stage == .editing
+        let scale = fit.navigation(screen: screen.frame.size, folded: false).scale
+        let frame = editing ? screen.visibleFrame.divided(atDistance: (48 * scale).rounded(), from: .maxYEdge).slice : screen.frame
+        if shownAction != action.id || panel.frame.size != frame.size {
+            let content = WindowActionView(action: action, state: state, intents: intents, hasHeader: hasHeader)
+            let host = FirstMouseHostingView(rootView: content
+                .frame(width: frame.width / scale, height: frame.height / scale)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: frame.width, height: frame.height, alignment: .topLeading))
+            host.sizingOptions = []
+            panel.contentView = host
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+            // 等待应用自身保存时，允许原窗口响应用户的保存键；不代用户发键。
+            panel.acceptsKeys = !editing
+            panel.cancelWindowAction = { [weak self] in self?.intents.respond(action, nil) }
+            panel.actionIdentity = action.id
+            shownAction = action.id
+        }
+        actionPanel = panel
+        panel.setFrame(frame, display: true)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        if panel.acceptsKeys && !panel.isKeyWindow { panel.makeKey() }
+    }
+
+    private func dismissAction() {
+        actionPanel?.orderOut(nil)
+        actionPanel = nil
+        shownAction = nil
+    }
+
     private func build(on id: DisplayID) {
         Log.info("屏（\(self.id)）的列表、小横条建在 #\(id) 上")
         display = id
         list = TouchPanel(content: FirstMouseHostingView(rootView: TouchHomeView(screen: self.id, state: state, catalog: catalog, pages: pages,
                                                                                  intents: intents).screenPanel(self.id, state: state)
             .workspaceScale { [state, screen = self.id] in state.desks.desks[screen]?.actualFit ?? state.screen(screen).map(ScreenPlan.fit(of:)) ?? .standard }))
-        rail = TouchPanel(content: Self.railView(id: self.id, state: state, intents: intents, scale: 1))
+        rail = TouchPanel(content: Self.railView(id: self.id, state: state, catalog: catalog, intents: intents, scale: 1))
+        header = TouchPanel(content: Self.headerView(id: self.id, state: state, intents: intents, scale: 1))
         railScale = 1
         let bar = HomeBarView()
         bar.onActivate = { [weak self] in self?.intents.showList() }
@@ -291,9 +342,15 @@ final class ScreenWindows {
         bar.showsCamera = state.config.screenshot
     }
 
-    static func railView(id: ScreenID, state: AppState, intents: any TouchIntents, scale: CGFloat) -> NSView {
+    private static func headerView(id: ScreenID, state: AppState, intents: any TouchIntents, scale: CGFloat) -> NSView {
+        let view = FirstMouseHostingView(rootView: WorkspaceHeader(screen: id, state: state, intents: intents, scale: scale))
+        view.sizingOptions = []
+        return view
+    }
+
+    static func railView(id: ScreenID, state: AppState, catalog: AppCatalog, intents: any TouchIntents, scale: CGFloat) -> NSView {
         let view = FirstMouseHostingView(rootView: WorkspaceNavigation(
-            screen: id, state: state, intents: intents, side: true, scale: scale))
+            screen: id, state: state, intents: intents, side: true, catalog: catalog, scale: scale))
         // 面板宽度由当前显示器决定，不能让内容的理想宽度反过来缩小窗口。
         view.sizingOptions = []
         return view
@@ -311,7 +368,10 @@ final class ScreenWindows {
         homeBar = nil
         rail?.orderOut(nil)
         rail = nil
+        header?.orderOut(nil)
+        header = nil
         railScale = 0
+        dismissAction()
         if !keepingMask {
             mask?.orderOut(nil)
             mask = nil
@@ -371,6 +431,24 @@ final class TouchPanel: NSPanel {
             orderOut(nil)
             orderFrontRegardless()
         }
+    }
+
+    var cancelWindowAction: (() -> Void)?
+    var actionIdentity: UUID? { didSet { cancelKey = nil } }
+    private var cancelKey: UInt16?
+
+    override func sendEvent(_ event: NSEvent) {
+        if let cancelWindowAction, event.type == .keyDown || event.type == .keyUp {
+            // 等当前面板收到整次按放才撤层，长按的重复事件不能落到下面的文稿。
+            if event.type == .keyDown, !event.isARepeat {
+                cancelKey = [36, 76, 53].contains(event.keyCode) ? event.keyCode : nil
+            } else if event.type == .keyUp, cancelKey == event.keyCode {
+                cancelKey = nil
+                cancelWindowAction()
+            }
+            return
+        }
+        super.sendEvent(event)
     }
 
     override var canBecomeKey: Bool { acceptsKeys }

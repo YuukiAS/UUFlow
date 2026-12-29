@@ -54,8 +54,12 @@ public struct WindowLook: Equatable, Sendable {
 public protocol WindowControl: Sendable {
     /// 同一应用可有多个窗口。只读当前焦点，不靠标题或进程号猜窗口。
     func focusedWindow() async -> WindowKey?
+    func launchDate(pid: Int32) -> Date?
+    func actionScope(pid: Int32) async -> ApplicationWindows?
     /// 窗口还在不在：问窗口服务器，不经过 App，App 卡住、没有权限都不影响
     func exists(_ window: WindowKey) async -> Bool
+    /// 仅在窗口服务器有明确结果时认定已关闭或已隐藏。
+    func closed(_ window: WindowKey, hides: Bool) async -> Bool?
     /// 窗口此刻在不在屏上（也问窗口服务器）：最小化、App 被隐藏、关成了隐藏（飞书、微信点关闭只是藏起来）都不在
     func isShown(_ window: WindowKey) async -> Bool
     /// 读不到（窗口没了、App 没响应、没有权限）返回 nil
@@ -77,8 +81,9 @@ public protocol WindowControl: Sendable {
     func shownWindows(of pid: Int32) async -> [WindowInfo]
     /// App 在问用户的那个窗口：挂着「要存储吗」的文档窗口，或单独的对话框（多个文稿没存时的「要先检查吗」）
     func askingWindow(of pid: Int32) async -> WindowInfo?
+    func isOnlyModalDialog(_ window: WindowKey, for document: WindowKey) async -> Bool
     /// 按窗口的关闭按钮（全屏的按了没反应，要先退出全屏）。找不到窗口或按钮返回 false
-    func close(_ window: WindowKey) async -> Bool
+    func close(_ window: WindowKey, permit: WindowPermit?) async -> Bool
     /// 窗口关闭按钮的位置（全局坐标，左上原点）；没有关闭按钮、读不到返回 nil
     func closeButton(_ window: WindowKey) async -> CGRect?
     /// 这个进程此刻在屏上的普通窗口的位置：问窗口服务器，不经过 App，App 卡住、没有权限都不影响
@@ -104,9 +109,9 @@ public protocol AppControl: Sendable {
     func newWindow(pid: Int32) async -> Bool
     /// 请 App 退出（同 ⌘Q）。有未存储的内容时 App 会先问：对话框挂在文档窗口上，或单独弹一个。
     /// 交回请求有没有送到；App 已经没了也算送到（接着一看就知道它退了）
-    func quit(pid: Int32) async -> Bool
+    func quit(pid: Int32, permit: WindowPermit?) async -> Bool
     /// 强制退出，未存储的内容会丢。交回同 quit
-    func forceQuit(pid: Int32) async -> Bool
+    func forceQuit(pid: Int32, permit: WindowPermit?) async -> Bool
     func isRunning(pid: Int32) async -> Bool
 }
 

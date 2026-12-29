@@ -136,7 +136,8 @@ struct RuleEditor: View {
                 Button(KeyboardText.save) {
                     let saved = ControllerBinding(name: rule.name, screen: rule.screen,
                                                   mainDuringSession: rule.screen == state.config.binding(for: rule.name)?.screen && rule.mainDuringSession,
-                                                  keyboardMode: rule.keyboardMode)
+                                                  keyboardMode: rule.keyboardMode,
+                                                  touchSize: rule.screen == state.config.binding(for: rule.name)?.screen ? rule.touchSize : nil)
                     if intents.saveRule(saved) { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)

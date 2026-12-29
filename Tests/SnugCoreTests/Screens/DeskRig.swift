@@ -51,6 +51,7 @@ final class Rig {
         let timeline = timeline
         displays.clock = { timeline.now }
         windows.clock.withLock { $0 = { timeline.now } }
+        windows.screenBounds.withLock { $0 = { [displays] in displays.bounds($0) } }
     }
 
     var record: PlacedRecord? { RestoreRecord<PlacedRecord>(url: paths.placedRecord(for: .phone)).pending() }

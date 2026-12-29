@@ -255,6 +255,7 @@ final class FakeWindows: WindowControl {
     enum CloseReaction: Sendable {
         /// 问「要存储吗」（挂在它自己身上），过 after 秒答完：save 就关掉，否则是点了取消
         case asks(after: TimeInterval, save: Bool)
+        case dialog(after: TimeInterval, save: Bool)
         /// 按了不关、也不问
         case stalls
         /// 像飞书、微信那样：点关闭只是把窗口藏起来
@@ -290,6 +291,11 @@ final class FakeWindows: WindowControl {
         return self.window(window) != nil
     }
 
+    func closed(_ window: WindowKey, hides: Bool) async -> Bool? {
+        if await !exists(window) { return true }
+        return hides ? await !isShown(window) : false
+    }
+
     func isShown(_ window: WindowKey) async -> Bool {
         guard let w = self.window(window) else { return false }
         return shown(w)
@@ -312,6 +318,11 @@ final class FakeWindows: WindowControl {
             .sorted { $0.key.id < $1.key.id }.map { info($0.key, $0.value) }
     }
 
+    func isOnlyModalDialog(_ window: WindowKey, for document: WindowKey) async -> Bool {
+        let keys = state.withLock { Set($0.keys.filter { $0.pid == document.pid }) }
+        return window.pid == document.pid && keys == [document, window] && asking.withLock { $0?.key } == window
+    }
+
     func askingWindow(of pid: Int32) async -> WindowInfo? {
         guard let a = asking.withLock({ $0 }), a.key.pid == pid else { return nil }
         if let at = a.answeredAt, (clock.withLock { $0 }?() ?? 0) >= at {
@@ -323,13 +334,41 @@ final class FakeWindows: WindowControl {
     }
 
     /// 全屏的按了没反应（和真的一样）
-    func close(_ window: WindowKey) async -> Bool {
+    let edited = Locked<[WindowKey: Bool]>([:])
+    let launch = Locked(Date(timeIntervalSince1970: 100))
+    func launchDate(pid: Int32) -> Date? { launch.withLock { $0 } }
+    func actionScope(pid: Int32) async -> ApplicationWindows? {
+        let rows = state.withLock { $0 }.filter { $0.key.pid == pid }
+        guard reachable, let bundle = rows.values.compactMap({ $0.info?.bundleID }).first else { return nil }
+        return ApplicationWindows(launch: launch.withLock { $0 }, bundle: bundle, keys: Set(rows.keys), edited: edited.withLock { $0 })
+    }
+
+    let screenBounds = Locked<(@MainActor @Sendable (DisplayID) -> CGRect?)?>(nil)
+    func claim(_ permit: WindowPermit, pid: Int32) async -> Bool {
+        let scope = await actionScope(pid: pid)
+        beforeClaim.withLock { $0 }?()
+        guard let display = permit.display else { return false }
+        let bounds = screenBounds.withLock { $0 }
+        let key = await focusedWindow()
+        return permit.claim(scope, focus: key, frame: key.flatMap { window($0)?.frame }, screen: await bounds?(display))
+    }
+
+    let beforeClaim = Locked<(@Sendable () -> Void)?>(nil)
+    func close(_ window: WindowKey, permit: WindowPermit? = nil) async -> Bool {
+        if let permit, await !claim(permit, pid: window.pid) { return false }
         guard reachable, let w = self.window(window) else { return false }
         journal.add("close \(window.id)\(w.fullScreen ? "（全屏，没反应）" : "")")
         guard !w.fullScreen else { return true }
         switch closeReactions.withLock({ $0[window] }) {
         case nil: vanish(window)
         case .asks(let after, let save): ask(window, answeredAfter: after) { if save { self.vanish(window) } }
+        case .dialog(let after, let save):
+            let key = WindowKey(pid: window.pid, id: 111)
+            add(key, frame: w.frame, info: WindowInfo(key: key, app: w.info?.app ?? "", bundleID: w.info?.bundleID, title: ""))
+            ask(key, answeredAfter: after) {
+                self.vanish(key)
+                if save { self.vanish(window) }
+            }
         case .stalls: break
         case .hides: hide(window)
         }
@@ -603,7 +642,8 @@ final class FakeApps: AppControl {
         return true
     }
 
-    func quit(pid: Int32) async -> Bool {
+    func quit(pid: Int32, permit: WindowPermit? = nil) async -> Bool {
+        if let permit, await !windows.claim(permit, pid: pid) { return false }
         journal.add("quit \(pid)")
         guard let app = running.withLock({ $0[pid] }) else { return true }
         switch quits.withLock({ $0[app.bundleID] }) ?? .exits {
@@ -625,7 +665,8 @@ final class FakeApps: AppControl {
         return true
     }
 
-    func forceQuit(pid: Int32) async -> Bool {
+    func forceQuit(pid: Int32, permit: WindowPermit? = nil) async -> Bool {
+        if let permit, await !windows.claim(permit, pid: pid) { return false }
         journal.add("force \(pid)")
         guard !forceRefused.withLock({ $0 }) else { return false }
         exit(pid)

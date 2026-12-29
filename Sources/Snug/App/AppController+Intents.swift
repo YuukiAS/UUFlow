@@ -209,9 +209,15 @@ final class ScreenIntents: TouchIntents {
     }
 
     func newWindow(_ app: RunningApp) { desks.newWindow(app, on: id) }
-    func quit(_ app: RunningApp) { desks.quit(app, from: id) }
-    func forceQuit(pid: Int32, app: String) { desks.forceQuit(pid: pid, app: app, from: id) }
-    func close(_ window: WindowInfo) { desks.close(window, from: id) }
+    func tool(_ action: WindowAction, _ tool: WindowAction.Tool) { desks.tool(action, tool) }
+    func windowMenu(_ window: WindowInfo) { desks.beginAction(.menu, on: id, window: window) }
+    func respond(_ action: WindowAction, _ stage: WindowAction.Stage?) {
+        guard action.screen == id else { return }
+        desks.respond(to: action, choosing: stage)
+    }
+    func quit(_ app: RunningApp) { desks.beginAction(.quit, on: id, app: app) }
+    func forceQuit(pid: Int32, app: String) { desks.requestForceQuit(pid: pid, on: id) }
+    func close(_ window: WindowInfo) { desks.beginAction(.close, on: id, window: window) }
     func dismissNotice() { desks.dismissNotice(on: id) }
     func showList() { desks.showList(on: id) }
     func fold(_ folded: Bool) { desks.foldNavigation(folded, on: id) }
@@ -228,11 +234,13 @@ final class ScreenIntents: TouchIntents {
     func cancelMain() { app.setMainScreen(nil) }
 
     func takeScreenshot() {
-        guard let window = app.state.desks.desks[id]?.placed?.window else { return }
+        guard let panel = app.state.desks.desks[id], let display = panel.display,
+              desks.mayRequestAction(display), let window = panel.placed?.window else { return }
         let revision = app.state.workspaceRevision
         app.screenshots.enqueue(window, on: id) { [weak app, id] in
             guard let app else { return false }
             return app.state.config.screenshot && app.state.workspaceRevision == revision
+                && app.desks.mayRequestAction(display) && app.state.desks.desks[id]?.display == display
                 && app.state.desks.desks[id]?.placed?.window.key == window.key
         }
     }

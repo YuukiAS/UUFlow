@@ -29,6 +29,19 @@ public final class WindowService: WindowControl {
 
     public func exists(_ window: WindowKey) async -> Bool { Self.serverInfo(window) != nil }
 
+    public func closed(_ window: WindowKey, hides: Bool) async -> Bool? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.id) as? [[String: Any]]
+        else { return nil }
+        guard let row = rows.first else { return true }
+        guard let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { return nil }
+        guard pid == window.pid else { return true }
+        if !hides { return false }
+        if let shown = row[kCGWindowIsOnscreen as String] as? Bool { return !shown }
+        guard let visible = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+              !visible.isEmpty else { return nil }
+        return !visible.contains { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window.id }
+    }
+
     public func focusedWindow() async -> WindowKey? {
         guard let pid = await MainActor.run(body: { NSWorkspace.shared.frontmostApplication?.processIdentifier }) else { return nil }
         return await run {
@@ -194,11 +207,89 @@ public final class WindowService: WindowControl {
         }
     }
 
-    public func close(_ window: WindowKey) async -> Bool {
+    public func isOnlyModalDialog(_ window: WindowKey, for document: WindowKey) async -> Bool {
+        await run {
+            guard window.pid == document.pid, let all = AX.respondingWindows(pid: document.pid) else { return false }
+            let documents = all.filter(AX.isStandard)
+            guard documents.count == 1, let only = documents.first, AX.windowID(only) == document.id else { return false }
+            let prompts = all.filter(AX.isAsking)
+            guard prompts.count == 1, let prompt = prompts.first, AX.windowID(prompt) == window.id,
+                  AX.flag(prompt, kAXModalAttribute), let role = AX.string(prompt, kAXSubroleAttribute) else { return false }
+            return role == kAXDialogSubrole || role == kAXSystemDialogSubrole
+        }
+    }
+
+    public func launchDate(pid: Int32) -> Date? {
+        NSRunningApplication(processIdentifier: pid)?.launchDate
+    }
+
+    public func actionScope(pid: Int32) async -> ApplicationWindows? {
+        await run { Self.readScope(pid) }
+    }
+
+    static func readScope(_ pid: Int32) -> ApplicationWindows? {
+        guard let app = NSRunningApplication(processIdentifier: pid), let launch = app.launchDate,
+              let bundle = app.bundleIdentifier, let all = AX.respondingWindows(pid: pid) else { return nil }
+        // AX 只列当前桌面空间。另从窗口服务器取得全部空间的普通窗口，整退前集合必须相同。
+        guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        var keys = Set<WindowKey>()
+        var edited = [WindowKey: Bool]()
+        var counts = [WindowKey: Int]()
+        for info in list where (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid
+            && (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 {
+            guard let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { return nil }
+            keys.insert(WindowKey(pid: pid, id: id))
+        }
+        for element in all {
+            guard let role = AX.string(element, kAXSubroleAttribute) else { return nil }
+            if role == kAXDialogSubrole || role == kAXSystemDialogSubrole { return nil }
+            guard role == kAXStandardWindowSubrole else { continue }
+            guard let id = AX.windowID(element), let children = AX.attribute(element, kAXChildrenAttribute) as? [AXUIElement]
+            else { return nil }
+            for child in children {
+                guard let childRole = AX.string(child, kAXRoleAttribute), childRole != kAXSheetRole else { return nil }
+            }
+            let key = WindowKey(pid: pid, id: id)
+            keys.insert(key)
+            if let flags = AX.attributes(element, [kAXEditedAttribute, kAXTabsAttribute]) {
+                edited[key] = flags[0] as? Bool
+                if let tabs = flags[1] as? [AXUIElement], !tabs.isEmpty { counts[key] = tabs.count }
+            }
+        }
+        guard !app.isTerminated else { return nil }
+        return ApplicationWindows(launch: launch, bundle: bundle, keys: keys, edited: edited, tabCounts: counts)
+    }
+
+    /// 完整枚举窗口可能等待 AX，必须在它结束后才读最终前台。
+    static func claim(_ permit: WindowPermit, pid: pid_t) -> Bool {
+        guard let scope = readScope(pid), let display = permit.display, CGDisplayIsOnline(display) != 0 else { return false }
+        var focus: WindowKey?
+        var frame: CGRect?
+        if permit.anchor != nil {
+            let system = AXUIElementCreateSystemWide()
+            guard let app = AX.attribute(system, kAXFocusedApplicationAttribute),
+                  CFGetTypeID(app) == AXUIElementGetTypeID() else { return false }
+            let front = app as! AXUIElement
+            AXUIElementSetMessagingTimeout(front, 0.1)
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(front, &owner) == .success,
+                  let value = AX.attribute(front, kAXFocusedWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID(),
+                  let id = AX.windowID(value as! AXUIElement) else { return false }
+            focus = WindowKey(pid: owner, id: id)
+            if focus != permit.anchor { frame = AX.frame(value as! AXUIElement) }
+            guard AX.flag(front, kAXFrontmostAttribute) else { return false }
+        }
+        return permit.claim(scope, focus: focus, frame: frame, screen: CGDisplayBounds(display))
+    }
+
+    public func close(_ window: WindowKey, permit: WindowPermit?) async -> Bool {
         await run {
             guard let element = AX.element(for: window),
                   let button = AX.attribute(element, kAXCloseButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID()
             else { return false }
+            guard let permit, permit.action.stage == .close, permit.action.window?.key == window,
+                  Self.claim(permit, pid: window.pid) else { return false }
             return AX.press(button as! AXUIElement)
         }
     }

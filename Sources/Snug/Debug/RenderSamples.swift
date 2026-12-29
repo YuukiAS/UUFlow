@@ -106,6 +106,14 @@ enum RenderSamples {
                 s.helperClosed = true
                 s.keyboardService = .applied
             },
+            page("settings-keyboard-release", dark: true) { s in
+                s.keyboardLink = .automatic
+                s.keyboardService = .releaseUnknown
+            },
+            page("settings-keyboard-releasing") { s in
+                connected(s)
+                s.keyboardService = .releasing
+            },
             page("settings-keyboard-legacy") { $0.keyboardLink = .legacy },
             page("settings-keyboard-wait", dark: true) { $0.policyPending = true },
             page("settings-keyboard-held") { s in
@@ -359,8 +367,6 @@ enum RenderSamples {
             panel("phone-opening") { s, _ in s.desks.desks[.phone]?.work = .opening(running[2].app) },
             panel("phone-placing") { s, _ in s.desks.desks[.phone]?.work = .placing(windows[1]) },
             panel("phone-quitting") { s, _ in s.desks.quitting = [2] },
-            panel("phone-confirm-quit", confirming: .quit(2)) { _, _ in },
-            panel("phone-confirm-close", confirming: .close(windows[4].key)) { s, _ in s.desks.desks[.phone]?.placed = placed },
             panel("phone-confirm-dismiss", confirming: .dismissScreen) { s, _ in s.desks.desks[.phone]?.placed = placed },
             panel("phone-main") { s, _ in s.config.mainScreen = .phone },
             panel("phone-confirm-cancel-main", confirming: .cancelMain) { s, _ in s.config.mainScreen = .phone },
@@ -416,7 +422,60 @@ enum RenderSamples {
             panel("tablet-landscape-model", on: tabletID) { _, pages in pages.open(.model) },
             panel("tablet-portrait", on: tabletPortraitID) { s, _ in s.desks.desks[tabletPortraitID]?.placed = placed },
         ]
-        return portrait + others + screenshot + workspaceSamples
+        return portrait + others + screenshot + workspaceSamples + windowActions
+    }
+
+    private static var windowActions: [RenderSample] {
+        var samples = [RenderSample]()
+        let app = AppInfo(bundleID: "com.googlecode.iterm2", name: "iTerm2", path: nil)
+        let item = WindowInfo(key: WindowKey(pid: 10, id: 11), app: app.name, bundleID: app.bundleID, title: "Longleaf")
+        let running = RunningApp(pid: 10, app: app, windows: [item])
+        for (w, h) in [(667,320), (844,390), (915,412), (1180,820), (820,1180)] {
+            let variants: [(String, WindowAction.Stage)] = [
+                ("menu", .menu), ("close", .close), ("quit", .quit), ("pending", .unavailable), ("sizes", .sizes),
+                ("ready", .menu), ("waiting", .waiting), ("unsaved", .waitingForSave), ("editing", .editing)
+            ]
+            for (label, stage) in variants {
+                let size = CGSize(width: w, height: h)
+                let id = w == 820 ? tabletPortraitID : w == 1180 ? tabletID : landscapeID
+                let sample = RenderSample(name: "action-\(w)-\(label)", dark: w < 900, size: size) {
+                    let state = sampleState()
+                    state.config.screens = allScreens
+                    state.config.screenshot = true
+                    var desk = Desk.State()
+                    desk.placed = Desk.Placed(window: item, zoom: 2)
+                    desk.recent = [item, WindowInfo(key: WindowKey(pid: 10, id: 12), app: app.name,
+                                                   bundleID: app.bundleID, title: "Mac mini"), windows[4]]
+                    desk.screen = .ready(101)
+                    state.accessibilityTrusted = true
+                    state.streamedDisplay = 101
+                    desk.listVisible = false
+                    let action = WindowAction(screen: id, stage: stage, window: item, app: running, tabCount: 7)
+                    let ready = label == "ready"
+                    if !ready { state.desks = DeskSet.State(rendering: action) }
+                    state.desks.desks[id] = desk
+                    let catalog = AppCatalog(sample: [running], installed: installed, loaded: true)
+                    let width = ScreenFit.railWidth(screen: size, folded: false, tablet: id != landscapeID)
+                    return AnyView(ZStack {
+                        HStack(spacing: 0) {
+                            WorkspaceNavigation(screen: id, state: state, intents: stub, side: true, catalog: catalog)
+                                .frame(width: width)
+                            VStack(spacing: 0) {
+                                WorkspaceHeader(screen: id, state: state, intents: stub).frame(height: 48)
+                                Color(nsColor: .textBackgroundColor)
+                            }
+                        }
+                        if !ready && stage != .waiting {
+                            WindowActionView(action: action, state: state, intents: stub, hasHeader: true)
+                                .frame(height: stage == .editing ? 48 : nil)
+                                .frame(maxHeight: .infinity, alignment: .top)
+                        }
+                    }.frame(width: size.width, height: size.height))
+                }
+                samples.append(sample)
+            }
+        }
+        return samples
     }
 
     private static var workspaceSamples: [RenderSample] {
@@ -507,7 +566,9 @@ enum RenderSamples {
                     desk.recent = [windows[0], windows[1], windows[4], windows[2]]
                     desk.folded = folded
                     state.desks.desks[id] = desk
-                    return AnyView(WorkspaceNavigation(screen: id, state: state, intents: stub, side: true)
+                    state.accessibilityTrusted = true
+                    let catalog = AppCatalog(sample: running, installed: installed, loaded: true)
+                    return AnyView(WorkspaceNavigation(screen: id, state: state, intents: stub, side: true, catalog: catalog)
                         .frame(width: width, height: size.height))
                 })
             }

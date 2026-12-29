@@ -18,6 +18,13 @@ public struct TouchRegion: Equatable, Sendable {
     public var scale: Double
     /// 屏上那个窗口的关闭按钮；露着列表、没放窗口时为 nil
     public var closeButton: CloseButton?
+    public var workspaceRevision = 0
+    public var actionID: UUID?
+    public var editingDocument = false
+    var modal: Bool { actionID != nil && !editingDocument }
+    public var target: WindowKey?
+    public var display: DisplayID?
+    public var listVisible = false
 
     public init(frame: CGRect, scale: Double, closeButton: CloseButton? = nil) {
         self.frame = frame
@@ -72,7 +79,7 @@ public enum TouchCommand: Equatable, Sendable {
     case rightClick(at: CGPoint)
     case scroll(ScrollStep)
     /// 点了窗口的关闭按钮：原来的按下、抬起先扣着。系统那半核对过按钮还在那里就交给 Snug 先放回原位再关，
-    /// 对不上（窗口挪走、被盖住）就照常补发这次点击
+    /// 对不上就丢弃。原位置可能已经是另一个窗口的关闭按钮。
     case closeWindow(at: CGPoint)
 }
 
@@ -104,6 +111,7 @@ public struct TouchTranslator: Sendable {
         case pending(since: TimeInterval)
         case scrolling
         case selecting
+        case cancelled
     }
 
     private var phase = Phase.idle
@@ -117,7 +125,8 @@ public struct TouchTranslator: Sendable {
     /// 这次按下停掉了惯性：很快松手就只是停住，不补发点击
     private var pressStoppedCoast = false
     /// 这次按在窗口的关闭按钮上
-    private var pressOnClose = false
+    private var pressRegion: TouchRegion?
+    private var closeOrigin: TouchRegion?
 
     public init() {}
 
@@ -128,8 +137,8 @@ public struct TouchTranslator: Sendable {
     public mutating func handle(_ input: TouchInput, in region: TouchRegion?) -> TouchResponse {
         switch input.kind {
         case .press: press(input, in: region)
-        case .drag: drag(input)
-        case .release: release(input)
+        case .drag: drag(input, in: region)
+        case .release: release(input, in: region)
         }
     }
 
@@ -153,7 +162,12 @@ public struct TouchTranslator: Sendable {
         }
         scale = region.scale
         pressStoppedCoast = !stop.isEmpty
-        pressOnClose = region.closeButton?.frame.contains(input.location) ?? false
+        pressRegion = region
+        closeOrigin = region.closeButton?.frame.contains(input.location) == true ? region : nil
+        if region.editingDocument && closeOrigin != nil {
+            phase = .cancelled
+            return .swallow(stop)
+        }
         phase = .pending(since: input.time)
         origin = input.location
         last = input.location
@@ -162,11 +176,18 @@ public struct TouchTranslator: Sendable {
         return .swallow(stop)
     }
 
-    private mutating func drag(_ input: TouchInput) -> TouchResponse {
+    private mutating func drag(_ input: TouchInput, in region: TouchRegion?) -> TouchResponse {
         switch phase {
+        case .cancelled: return .swallow()
         case .idle, .selecting:
             return .pass
         case .pending(let since):
+            // 操作层只接受同一次短点按。撤层后整段触摸都不能翻译成下层的选择或滚动。
+            if pressRegion != region || (closeOrigin != nil && input.time - since >= Self.holdDuration) ||
+                (pressRegion?.modal == true && distance(input.location, origin) >= Self.slop * scale) {
+                phase = .cancelled
+                return .swallow()
+            }
             guard distance(input.location, origin) >= Self.slop * scale else { return .swallow() }
             if input.time - since >= Self.holdDuration {
                 // 按住后再拖：补发按下，接下来照旧拖动，就是原来的选择
@@ -181,19 +202,28 @@ public struct TouchTranslator: Sendable {
         }
     }
 
-    private mutating func release(_ input: TouchInput) -> TouchResponse {
+    private mutating func release(_ input: TouchInput, in region: TouchRegion?) -> TouchResponse {
         switch phase {
+        case .cancelled:
+            phase = .idle
+            return .swallow()
         case .idle, .selecting:
             phase = .idle
             return .pass
         case .pending(let since):
             phase = .idle
+            guard pressRegion == region, input.time >= since else { return .swallow() }
+            if pressRegion?.modal == true, input.time - since >= Self.holdDuration ||
+                distance(input.location, origin) >= Self.slop * scale { return .swallow() }
+            if let closeOrigin, region != closeOrigin || closeOrigin.closeButton?.frame.contains(input.location) != true {
+                return .swallow()
+            }
             if input.time - since >= Self.holdDuration {
                 return .swallow([.rightClick(at: origin)])
             }
             // iPhone 上点一下正在滚的列表只是停住；补发点击会点到手指下还在移动的东西
             if pressStoppedCoast { return .swallow() }
-            return pressOnClose ? .swallow([.closeWindow(at: origin)]) : .swallow([.replayPress, .replayCurrent])
+            return closeOrigin != nil ? .swallow([.closeWindow(at: origin)]) : .swallow([.replayPress, .replayCurrent])
         case .scrolling:
             phase = .idle
             let ended = wheel.step(dx: 0, dy: 0, phase: .ended, momentum: .none, at: origin)

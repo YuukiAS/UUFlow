@@ -65,6 +65,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         screens.removeAll { $0.id == id }
         if mainScreen == id { mainScreen = nil }
         for i in controllerBindings.indices where controllerBindings[i].screen == id {
+            controllerBindings[i].touchSize = nil
             controllerBindings[i].screen = nil
             controllerBindings[i].mainDuringSession = false
         }
@@ -75,6 +76,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let screen = screen.flatMap { id in screens.contains { $0.id == id } ? id : nil }
         if let i = controllerBindings.firstIndex(where: { $0.name == name }) {
+            if controllerBindings[i].screen != screen { controllerBindings[i].touchSize = nil }
             controllerBindings[i].screen = screen
             controllerBindings[i].mainDuringSession = screen != nil && mainDuringSession
         } else {
@@ -161,7 +163,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             let screen = binding.screen.flatMap { id in screens.contains { $0.id == id } ? id : nil }
             if binding.screen != nil, screen == nil { Log.warn("控制端「\(name)」绑定的屏已不存在，改为旁路") }
             return ControllerBinding(name: name, screen: screen, mainDuringSession: screen != nil && binding.mainDuringSession,
-                                     keyboardMode: binding.keyboardMode)
+                                     keyboardMode: binding.keyboardMode, touchSize: binding.touchSize)
         }
         mainScreen = (try? c.decodeIfPresent(ScreenID.self, forKey: .mainScreen)).flatMap { id in screens.contains { $0.id == id } ? id : nil }
         nextSerialBlock = ((try? c.decodeIfPresent(Int.self, forKey: .nextSerialBlock)) ?? 0).clamped(to: 0...Self.maxSerialBlock)

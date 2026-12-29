@@ -10,24 +10,30 @@ public struct ControllerBinding: Codable, Equatable, Hashable, Sendable, Identif
 
     /// nil 保留旧设置，明确关闭时即使平台可识别也不启用。
     public var keyboardMode: KeyboardMode?
+    public var touchSize: TouchSize?
 
     public var id: String { name }
 
-    public init(name: String, screen: ScreenID?, mainDuringSession: Bool = false, keyboardMode: KeyboardMode? = nil) {
+    public init(name: String, screen: ScreenID?, mainDuringSession: Bool = false, keyboardMode: KeyboardMode? = nil, touchSize: TouchSize? = nil) {
         self.name = name
         self.keyboardMode = keyboardMode
+        self.touchSize = screen == nil ? nil : touchSize
         self.screen = screen
         self.mainDuringSession = screen != nil && mainDuringSession
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, screen, mainDuringSession, keyboardMode
+        case name, screen, mainDuringSession, keyboardMode, touchSize
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         screen = try c.decodeIfPresent(ScreenID.self, forKey: .screen)
+        if screen != nil, c.contains(.touchSize) {
+            do { touchSize = try c.decodeIfPresent(TouchSize.self, forKey: .touchSize) }
+            catch { Log.warn("触屏显示大小无效，沿用自动设置") }
+        }
         if c.contains(.keyboardMode) {
             do { keyboardMode = try c.decode(KeyboardMode.self, forKey: .keyboardMode) }
             catch {
@@ -44,6 +50,7 @@ public struct ControllerBinding: Codable, Equatable, Hashable, Sendable, Identif
         try c.encode(name, forKey: .name)
         try c.encode(screen, forKey: .screen)
         try c.encodeIfPresent(keyboardMode, forKey: .keyboardMode)
+        if screen != nil { try c.encodeIfPresent(touchSize, forKey: .touchSize) }
         if mainDuringSession { try c.encode(true, forKey: .mainDuringSession) }
     }
 }

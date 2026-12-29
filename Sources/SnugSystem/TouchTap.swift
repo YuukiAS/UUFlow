@@ -15,7 +15,7 @@ public final class TouchTap {
     /// 接管哪些进程注入的事件：各家已登记的远控
     private let injectors: [InjectedEventSource]
     /// 手机上点了屏上那个窗口的关闭按钮（核对过、点击已经吞掉了），交回窗口编号：在主线程上调
-    public var onCloseWindow: ((UInt32) -> Void)?
+    public var onCloseWindow: ((TouchRegion) -> Void)?
 
     public init(injectors: [InjectedEventSource]) {
         self.injectors = injectors
@@ -58,7 +58,7 @@ public final class TouchTap {
 /// 一次监听：自己的线程、自己的 run loop、自己的状态机。除了 start / stop，其余都只在这个线程上跑
 private final class TapSession: @unchecked Sendable {
     private let regions: OSAllocatedUnfairLock<[TouchRegion]>
-    private let closeWindow: @Sendable (UInt32) -> Void
+    private let closeWindow: @Sendable (TouchRegion) -> Void
     /// 监听线程的 run loop：start 等它建好才返回，之后只读
     private var runLoop: CFRunLoop?
 
@@ -71,7 +71,7 @@ private final class TapSession: @unchecked Sendable {
     /// 这一下按在哪块范围里：之后的拖动、抬起跟着这一下走，手指滑出范围也一样
     private var pressed: TouchRegion?
 
-    init(regions: OSAllocatedUnfairLock<[TouchRegion]>, injectors: [InjectedEventSource], closeWindow: @escaping @Sendable (UInt32) -> Void) {
+    init(regions: OSAllocatedUnfairLock<[TouchRegion]>, injectors: [InjectedEventSource], closeWindow: @escaping @Sendable (TouchRegion) -> Void) {
         self.regions = regions
         injected = InjectedEvents(injectors: injectors)
         self.closeWindow = closeWindow
@@ -134,9 +134,10 @@ private final class TapSession: @unchecked Sendable {
         guard let kind = TouchEvents.kind(of: type), !TouchEvents.isReplay(event), injected.contains(event) else { return pass }
 
         let input = TouchInput(kind, at: event.location, time: ProcessInfo.processInfo.systemUptime)
-        if kind == .press { pressed = regions.withLock { $0 }.first { $0.frame.contains(event.location) } }
+        let current = regions.withLock { $0.first { $0.frame.contains(input.location) } }
+        if kind == .press { pressed = current }
         let region = pressed
-        let response = translator.handle(input, in: region)
+        let response = translator.handle(input, in: current)
         if kind == .press, !response.passOriginal { heldPress = event.copy() }
         response.commands.forEach { perform($0, current: event, region: region) }
         if kind == .release { heldPress = nil }
@@ -156,13 +157,11 @@ private final class TapSession: @unchecked Sendable {
         case .scroll(let step):
             TouchEvents.post(TouchEvents.scroll(step))
         case .closeWindow(let point):
-            // 按钮位置是铺好时读的：点下去这一刻再问一次窗口服务器（不经过 App，很快），对不上就照常点
-            if let button = region?.closeButton, button.isFrontmost(at: point, onScreen: Self.onScreen()) {
-                closeWindow(button.window)
+            // 按钮位置是铺好时读的：点下去这一刻再问一次窗口服务器（不经过 App，很快），对不上时吞掉旧点击
+            if let region, let button = region.closeButton, button.isFrontmost(at: point, onScreen: Self.onScreen()) {
+                closeWindow(region)
             } else {
-                Log.info("点在屏上那个窗口原来的关闭按钮处，但那里已经不是它的关闭按钮（挪走、被盖住或全屏了），照常点击")
-                perform(.replayPress, current: current, region: region)
-                perform(.replayCurrent, current: current, region: region)
+                Log.info("关闭目标已变化，已取消点击")
             }
         }
     }

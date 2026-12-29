@@ -100,6 +100,9 @@ final class RenderStub: AppIntents, TouchIntents, Navigation {
     func pull(_ window: WindowInfo) {}
     func open(_ app: AppInfo) {}
     func newWindow(_ app: RunningApp) {}
+    func tool(_ action: WindowAction, _ tool: WindowAction.Tool) {}
+    func windowMenu(_ window: WindowInfo) {}
+    func respond(_ action: WindowAction, _ stage: WindowAction.Stage?) {}
     func quit(_ app: RunningApp) {}
     func forceQuit(pid: Int32, app: String) {}
     func close(_ window: WindowInfo) {}

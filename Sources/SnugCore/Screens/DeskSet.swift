@@ -125,6 +125,7 @@ public final class DeskSet {
         // 弱引用：ScreenSet 的重试排在计时上，可能比 DeskSet 活得久
         env.liveDesks = { [weak self] in self.map { Array($0.desks.values) } ?? [] }
         screens.placedWindows = { [weak self] in Set(self?.desks.values.flatMap(\.ownedKeys) ?? []) }
+        screens.isCurrent = { [weak self] plan in self?.wishes == plan }
         screens.onRestoreMiss = { [weak self] failed in
             guard let self else { return }
             for desk in desks.values where desk.state.preparing { desk.preserveHome(failed) }
@@ -222,13 +223,27 @@ public final class DeskSet {
         let leaving = desks.values.filter { !ids.contains($0.id) && screens.display($0.id) != nil }
         // 在手机上退出的那块：「正在退出」一直显示到撤完（Desk 收掉，或又被要回来时在下面收号）
         var busy: [Desk] = []
+        var beforeRetire: ((DisplayID) async -> Bool)?
         for desk in leaving {
             if let ticket = dismissTickets.removeValue(forKey: desk.id) {
                 desk.start(ticket)
                 busy.append(desk)
             }
-            await desk.vacate()
-            await clear(desk.id)
+            guard target == wishes else { break }
+            // 电脑仍在线时，先等快照和最短在线期结束，再决定是否需要搬走这一屏的窗口。
+            if target.isEmpty, leaving.count == 1, mainBefore == nil, screens.isRemote, !desk.behavior.touch {
+                beforeRetire = { [self] display in
+                    guard desk.state.display == display else { return false }
+                    let hadWindows = !desk.state.brought.isEmpty || !desk.ownedKeys.isEmpty
+                    await desk.vacate()
+                    guard target == wishes else { return false }
+                    let moved = await clear(desk.id)
+                    return hadWindows || moved
+                }
+            } else {
+                await desk.vacate()
+                if target == wishes { _ = await clear(desk.id) }
+            }
         }
         for wish in target where screens.display(wish.id) != nil && screens.fit(wish.id) != wish.fit {
             guard let desk = desks[wish.id] else { continue }
@@ -239,7 +254,7 @@ public final class DeskSet {
         for (id, ticket) in dismissTickets.merging(reshapeTickets, uniquingKeysWith: { first, _ in first }) { desks[id]?.cancel(ticket) }
         dismissTickets = [:]
         reshapeTickets = [:]
-        let reshaped = await screens.apply(target)
+        let reshaped = await screens.apply(target, beforeRetire: beforeRetire)
         // 收 Desk 按「此刻」要不要判断，不按开头拷下的 target：撤屏途中（清场、等最短在线时间、等系统摆好）
         // setWishes 可能又把这块屏要了回来，它看 Desk 还在就不再建，这里删了，下一轮建出来的屏就没有 Desk
         let wanted = Set(wishes.map(\.id))
@@ -260,19 +275,22 @@ public final class DeskSet {
     /// 撤屏前清场（docs/how-it-works.md「Snug 的屏」）：Snug 放上去的已经按账放回，屏上剩下的（用户在这块屏上直接开的、
     /// 设主屏时跟过来的）挪到主屏，居中、大小不超过主屏。不挪的话，撤屏后它们停在所有屏的范围之外，系统不挪回来（实测）。
     /// 设回原主屏没成功时，主屏还是要撤的这块：挪到原来的主屏上，撤掉后系统把它摆回主屏，窗口跟着走
-    private func clear(_ id: ScreenID) async {
-        guard let bounds = screens.bounds(id), var main = screens.mainArea() else { return }
+    private func clear(_ id: ScreenID) async -> Bool {
+        guard let bounds = screens.bounds(id), var main = screens.mainArea() else { return false }
         if main.intersects(bounds), let home = screens.homeMainArea() { main = home }
         let stranded = await windows.windows(in: bounds)
-        guard !stranded.isEmpty else { return }
+        guard !stranded.isEmpty, desks[id]?.wanted == false else { return false }
         guard !main.intersects(bounds) else {
-            return Log.warn("撤屏（\(id)）前屏上还有 \(stranded.count) 个窗口，主屏就是这块、找不到原来的主屏，挪不走")
+            Log.warn("撤屏（\(id)）前屏上还有 \(stranded.count) 个窗口，主屏就是这块、找不到原来的主屏，挪不走")
+            return false
         }
         for (key, frame) in stranded.sorted(by: { ($0.key.pid, $0.key.id) < ($1.key.pid, $1.key.id) }) {
+            guard desks[id]?.wanted == false else { return false }
             let target = main.centered(frame.size)
             if await windows.move(key, to: target) == nil { Log.warn("撤屏前挪不走 pid \(key.pid) 的窗口 \(key.id)（\(frame.short)）") }
         }
         Log.info("撤屏（\(id)）前把屏上剩下的 \(stranded.count) 个窗口挪到主屏")
+        return true
     }
 
     // MARK: 屏上的意图

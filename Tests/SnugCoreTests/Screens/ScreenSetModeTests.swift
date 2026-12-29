@@ -14,6 +14,86 @@ private let builtIn = ScreenMode(ioModeID: 54, width: 1512, height: 982, pixelWi
 @Suite("加屏、撤屏不动别的屏 ScreenSet")
 @MainActor
 struct ScreenSetModeTests {
+    @Test func cancelledNewMainAfterRetirementRestoresPermanentMode() async throws {
+        let rig = try Rig()
+        rig.set.setRemote(true)
+        await rig.ready()
+        rig.displays.others = [1: redmi60]
+        rig.displays.onRetire = { [unowned rig] in
+            rig.displays.others[1] = redmi30
+            rig.set.setWishes([])
+            rig.set.setRemote(false)
+        }
+        let next = ScreenWish(id: ScreenID("new"), spec: phoneSpec, fit: .standard, behavior: .computer, main: true)
+        rig.set.setWishes([next])
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains("create"))
+        #expect(rig.displays.others[1] == redmi60)
+        #expect(rig.journal.all.filter { $0.hasSuffix(" 永久") }.count == 1)
+    }
+
+    @Test func failedCreationCannotDowngradePendingRestore() async throws {
+        let rig = try Rig()
+        rig.displays.others = [1: redmi60]
+        await rig.ready()
+        rig.displays.staysOnline = true
+        rig.displays.onRetire = { [unowned rig] in rig.displays.others[1] = redmi30 }
+        rig.set.setWishes([])
+        await rig.set.idle()
+        rig.displays.failuresLeft = .max
+        rig.set.setWishes([rig.desk.wish])
+        await rig.set.idle()
+        rig.displays.goOffline(101)
+        rig.set.settleDisplays()
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == redmi60)
+        #expect(rig.journal.all.filter { $0.hasSuffix(" 永久") }.count == 1)
+    }
+
+    @Test(arguments: [false, true]) func connectionEndingMidRetireCannotPersistTemporaryMode(queued: Bool) async throws {
+        let rig = try Rig()
+        rig.displays.others[1] = redmi60
+        rig.set.setRemote(false)
+        rig.set.setRemote(true)
+        await rig.ready()
+        rig.displays.others[1] = redmi30
+        rig.displays.onRetire = { [unowned rig] in
+            rig.displays.others[1] = redmi60
+            if !queued { rig.set.setRemote(false) }
+        }
+        rig.set.setWishes([])
+        if queued { rig.set.setRemote(false) }
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == redmi60)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("mode ") })
+    }
+
+    @Test func lateRetirementIsNotAnIdleBaseline() async throws {
+        let rig = try Rig()
+        rig.displays.others[1] = redmi60
+        rig.set.setRemote(false)
+        rig.set.setRemote(true)
+        await rig.ready()
+        rig.displays.others[1] = redmi30
+        rig.displays.staysOnline = true
+        rig.displays.onRetire = { [unowned rig] in rig.displays.others[1] = redmi60 }
+        rig.set.setWishes([])
+        rig.set.setRemote(false)
+        await rig.set.idle()
+        rig.set.setRemote(false)
+        rig.displays.goOffline(101)
+        rig.set.settleDisplays()
+        await rig.set.idle()
+        rig.journal.clear()
+        rig.set.setRemote(true)
+        var main = rig.desk.wish
+        main.main = true
+        rig.set.setWishes([main])
+        await rig.set.idle()
+        #expect(rig.displays.others[1] == redmi60)
+        #expect(!rig.journal.all.contains { $0.hasPrefix("mode ") })
+    }
+
     @Test func failedRestoreDoesNotLoop() async throws {
         let rig = try Rig()
         rig.displays.others = [1: redmi60]

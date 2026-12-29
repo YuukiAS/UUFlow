@@ -44,6 +44,8 @@ public final class ScreenSet {
     public var onTopologyChange: (() -> Void)?
     /// 放在 Snug 屏上的窗口：加屏、撤屏后放回别的窗口时跳过它们（由 DeskSet 给，ScreenSet 不认 Desk）
     var placedWindows: () -> Set<WindowKey> = { [] }
+    /// 快照、等待最短在线时间及建屏都可能跨过新的设备观测。下一轮已排队，旧计划只收尾已发生的变化。
+    var isCurrent: ([ScreenWish]) -> Bool = { _ in true }
 
     private let displays: any VirtualDisplays
     private let windows: any WindowControl
@@ -61,7 +63,8 @@ public final class ScreenSet {
     private var claimed: (display: DisplayID, shift: CGVector)?
     /// 要的屏，按屏幕列表的顺序（建屏按这个顺序，UU 也按建屏顺序列出）
     private var wishes: [ScreenWish] = []
-    private var live: [ScreenID: (display: DisplayID, bornAt: TimeInterval)] = [:]
+    // 结束通知可能先于排队的撤屏执行，保留每块屏的建屏来源。
+    private var live: [ScreenID: (display: DisplayID, bornAt: TimeInterval, remote: Bool)] = [:]
     private var failures: [ScreenID: Int] = [:]
     private var pendingRetries: [ScreenID: Task<Void, Never>] = [:]
     /// 撤掉了、还没真正下线的屏：下线那一刻 macOS 才挪窗口、拨别的屏。显示器睡着（Mac 锁屏）时释放的虚拟屏
@@ -95,6 +98,8 @@ public final class ScreenSet {
     /// 没有远程、也没有 Snug 屏时，物理屏最后一次稳定的样子。远控可能在 Snug 认出连接前先改物理屏模式；
     /// 会话屏临时接管主屏时，以这份空闲基线恢复，不能把连入后的临时模式当作用户设置。
     private var idleDisplays: [DisplayID: OtherDisplay] = [:]
+    /// 队列工作会让出主线程。屏幕下线与恢复结束之间，空闲采样仍可能读到临时值。
+    private var changingDisplays = false
 
     init(displays: any VirtualDisplays, windows: any WindowControl, arrangement: any DisplayArrangement, timeline: any Timeline,
          lane: SerialLane) {
@@ -109,13 +114,15 @@ public final class ScreenSet {
 
     /// 对照现状做差量（在队里调用）：新的建出来，没了的撤掉，比例变了的在线换（同一身份），其余不碰。
     /// 交回这次换了比例的屏和换成了没有。设回主屏由调用方在清场前做（releaseMain）
-    func apply(_ wishes: [ScreenWish]) async -> [ScreenID: Bool] {
+    func apply(_ wishes: [ScreenWish], beforeRetire: ((DisplayID) async -> Bool)? = nil) async -> [ScreenID: Bool] {
+        guard isCurrent(wishes) else { return [:] }
         let wanted = Set(wishes.map(\.id))
         for id in pendingRetries.keys where !wanted.contains(id) { cancelRetry(id) }
         self.wishes = wishes
-        await reconcile()
+        await reconcile(beforeRetire: beforeRetire)
         var reshaped: [ScreenID: Bool] = [:]
         for wish in wishes {
+            guard isCurrent(wishes) else { break }
             guard let display = live[wish.id]?.display, let now = displays.fit(display), now != wish.fit else { continue }
             reshaped[wish.id] = await reshape(display, to: wish.fit)
         }
@@ -125,7 +132,12 @@ public final class ScreenSet {
 
     /// 撤掉不要的、建出要了还没有的；失败的按 retryDelays 排队重试。
     /// 失败的那块只在轮到它的重试（retrying）时再建：别的设置改了也走这里，当场再建会把重试次数提前耗掉，用完了还每次都建
-    private func reconcile(retrying: ScreenID? = nil) async {
+    private func reconcile(retrying: ScreenID? = nil, beforeRetire: ((DisplayID) async -> Bool)? = nil) async {
+        guard isCurrent(wishes) else {
+            // 等待期已经走完。把机会留给下一轮同屏的新计划，不能让过期任务耗掉它。
+            if let retrying, states[retrying] == .failed { states[retrying] = .preparing }
+            return
+        }
         let wanted = Set(wishes.map(\.id))
         let retire = live.keys.filter { !wanted.contains($0) }.sorted { $0.rawValue < $1.rawValue }
         let create = wishes.filter { live[$0.id] == nil && (states[$0.id] != .failed || $0.id == retrying) }
@@ -136,26 +148,34 @@ public final class ScreenSet {
         let singleTouch = retrying == nil && retiring == nil && live.isEmpty && create.count == 1
             && create[0].behavior.touch && !create[0].main
         let change = create.isEmpty ? "撤屏" : retire.isEmpty ? "加屏" : "加撤屏"
-        if let old = retiring, !create.isEmpty {
-            retiring = nil
-            Log.warn("撤掉的屏 \(old.displays.map { "#\($0)" }.joined(separator: "、")) 还没下线就又要加屏，不再等：它们下线时被挪动的窗口、被拨动的屏不会按撤屏前的样子放回")
-        }
         if live.isEmpty, !create.isEmpty { homeMain = arrangement.origins().first { $0.value == .zero }?.key }
         let touch = create.contains { $0.behavior.touch }
         if touch { WorkspaceClock.mark("开始记录窗口位置") }
+        changingDisplays = true
+        defer { changingDisplays = false }
+        let startedRemote = remote
         var before = await surroundings(before: change)
         if touch {
             WorkspaceClock.mark("窗口位置已记录")
             onSnapshot?()
         }
+        guard isCurrent(wishes) else { return }
         onTopologyChange?()
 
         var offline = true
         var gone: [DisplayID] = []
+        var retiredRemote = false
         for id in retire {
-            guard let (display, bornAt) = live[id] else { continue }
+            guard let (display, bornAt, wasRemote) = live[id] else { continue }
             let age = timeline.now - bornAt
             if age < ScreenSpec.minimumLifetime { await timeline.sleep(ScreenSpec.minimumLifetime - age) }
+            guard isCurrent(wishes) else { break }
+            if let beforeRetire {
+                let moved = await beforeRetire(display)
+                guard isCurrent(wishes) else { break }
+                if moved { before.windows = await windows.snapshot() }
+                guard isCurrent(wishes) else { break }
+            }
             // 原本就在这块屏上的窗口交给系统安置：那块屏已经没了，放回原处只会落到屏幕外
             if let bounds = displays.bounds(display) {
                 before.windows = before.windows.filter { !bounds.contains(CGPoint(x: $0.value.midX, y: $0.value.midY)) }
@@ -165,6 +185,7 @@ public final class ScreenSet {
             if claimed?.display == display { claimed = nil }
             live[id] = nil
             states[id] = nil
+            retiredRemote = retiredRemote || wasRemote
             gone.append(display)
             Log.info("已撤掉屏 #\(display)（\(id)）")
         }
@@ -172,6 +193,7 @@ public final class ScreenSet {
         var created: [ScreenID: DisplayID] = [:]
         var overlap: TimeInterval = 0
         for wish in create {
+            guard isCurrent(wishes) else { break }
             do {
                 var stableSince: (time: TimeInterval, revision: Int)?
                 let (display, adjusted) = try await displays.create(wish.spec, wish.fit) { surface in
@@ -188,7 +210,7 @@ public final class ScreenSet {
                     overlap = min(0.8, max(0, timeline.now - stableSince.time))
                 }
                 if wish.behavior.touch { WorkspaceClock.mark("虚拟屏出现") }
-                live[wish.id] = (display, timeline.now)
+                live[wish.id] = (display, timeline.now, startedRemote || remote)
                 created[wish.id] = display
                 failures[wish.id] = nil
                 Log.info("「\(wish.spec.name)」#\(display) 已建好（\(displays.width(display).map { "\($0) 宽" } ?? "不是 2 倍")）")
@@ -199,19 +221,29 @@ public final class ScreenSet {
             }
         }
 
+        // 建屏失败不改变旧屏的恢复范围和持久化资格。
+        if gone.isEmpty, created.isEmpty, retiring != nil || !isCurrent(wishes) { return }
+        if let old = retiring, !created.isEmpty {
+            retiring = nil
+            Log.warn("撤掉的屏 \(old.displays.map { "#\($0)" }.joined(separator: "、")) 还没下线就又要加屏，不再等：它们下线时被挪动的窗口、被拨动的屏不会按撤屏前的样子放回")
+        }
+
         // 远程结束后撤屏（UU 已经还原），撤屏前的样子就是用户自己的设置：系统套用旧模式时也写进了永久配置，
         // 只设回本次登录，磁盘上那组屏幕记的还是旧模式（实测），所以连永久配置一起写回。
         // 加屏、远程中撤屏，之前可能是远程用的临时模式：只设回本次登录，远程结束后再写永久配置
-        if !retire.isEmpty, remote, persistOwed == nil {
+        // 远程期间取得的模式可能只是推流临时值，优先取该屏已核对的空闲值。
+        if startedRemote || retiredRemote, !gone.isEmpty { _ = useIdleModes(in: &before) }
+        if !gone.isEmpty, remote, persistOwed == nil {
             persistOwed = Dictionary(uniqueKeysWithValues: before.others.filter(\.allowsModeRestore).map {
                 ($0.id, PendingMode($0, among: before.others))
             })
         }
         // 远程软件可能在 Snug 认出控制端之前，先把物理主屏拨到推流用的临时模式。会话屏要接管主屏时，
         // 模式按连入前持续记录的空闲基线恢复；窗口位置仍按这次加屏前的真实位置善后。
-        let restoreModes = create.contains(where: \.main) ? useIdleModes(in: &before)
+        let addingMain = isCurrent(wishes) && create.contains { $0.main && created[$0.id] != nil }
+        let restoreModes = addingMain ? useIdleModes(in: &before)
             : Set(before.others.filter(\.allowsModeRestore).map(\.id))
-        let batch = Retiring(displays: gone, before: before, permanently: create.isEmpty && !remote,
+        let batch = Retiring(displays: gone, before: before, permanently: !gone.isEmpty && created.isEmpty && !remote,
                              restoreModes: restoreModes)
         let pending = retiring.map { $0.joined(batch) } ?? batch
         retiring = nil
@@ -387,7 +419,7 @@ public final class ScreenSet {
 
     /// 远程在不在进行（会话层的结论）。远程结束后，远程中撤屏留下的永久配置要重写（settleDisplays）
     func setRemote(_ on: Bool) -> Bool {
-        if !on, live.isEmpty {
+        if !on, live.isEmpty, !changingDisplays, !owesSettling {
             let current = displays.otherDisplays().filter(\.allowsModeRestore)
             if !current.isEmpty {
                 idleDisplays = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -406,6 +438,8 @@ public final class ScreenSet {
 
     /// 撤掉的屏真下线了，就放回窗口、设回别的屏；远程中撤过屏的，远程结束后把撤屏前记下的原模式写回永久配置
     func settleDisplays() async {
+        changingDisplays = true
+        defer { changingDisplays = false }
         if let r = retiring {
             guard !r.displays.contains(where: displays.isOnline) else { return }
             retiring = nil
@@ -447,7 +481,7 @@ public final class ScreenSet {
 
     /// 要设为主屏的那块建好了、还不是主屏：记下各屏的原点，再设。原主屏上的窗口跟着主屏搬过去（V11），不放回
     private func claimMain() async {
-        guard mainScreen == nil, let wish = wishes.first(where: \.main), let display = live[wish.id]?.display else { return }
+        guard isCurrent(wishes), mainScreen == nil, let wish = wishes.first(where: \.main), let display = live[wish.id]?.display else { return }
         var before = arrangement.origins()
         // 系统按这组屏幕记的排布已经把某块 Snug 屏设成了主屏（上次设了主屏没设回就退出了，同一次登录里再建这几块屏，11-17 实测）：
         // 按 Snug 的屏出现前的主屏换算原来的排布，不然不再当主屏时摆回的还是这个样子

@@ -424,7 +424,11 @@ final class FakeWindows: WindowControl {
         }
     }
 
+    let beforeSnapshot = Locked<(@MainActor @Sendable () -> Void)?>(nil)
+
     func snapshot() async -> [WindowKey: CGRect] {
+        let hook = beforeSnapshot.withLock { $0 }
+        await hook?()
         journal.add("snapshot")
         return state.withLock { $0.mapValues(\.frame) }
     }

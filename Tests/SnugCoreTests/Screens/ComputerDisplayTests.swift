@@ -202,6 +202,104 @@ struct ComputerDisplayTests {
         #expect(rig.desk.state.display == nil)
     }
 
+    @Test func recoveredBeforeRetireKeepsTheSameNonMainScreen() async throws {
+        var config = config()
+        config.bindController("A", to: .phone, mainDuringSession: false)
+        let rig = try Rig()
+        rig.set.setRemote(true)
+        send(rig, ["A"], config)
+        await rig.set.idle()
+        await rig.pull(finder)
+        let current = try #require(rig.windows.window(finder.key)?.frame)
+        #expect(current != finderHome)
+        rig.journal.clear()
+        send(rig, [], config)
+        rig.timeline.advance(1.501)
+        rig.windows.beforeSnapshot.withLock { hook in
+            hook = { [weak rig, config] in
+                guard let rig else { return }
+                rig.windows.beforeSnapshot.withLock { $0 = nil }
+                send(rig, ["A"], config)
+            }
+        }
+        send(rig, [], config)
+        await rig.set.idle()
+        #expect(rig.desk.state.display == 101)
+        #expect(rig.journal.all == ["snapshot"])
+        #expect(rig.set.state.retiring.isEmpty)
+        #expect(rig.windows.window(finder.key)?.frame == current)
+        rig.displays.onRetire = { [unowned rig] in rig.windows.setFrame(finder.key, ghosttyHome) }
+        await rig.set.shutdown()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        #expect(rig.journal.all.filter { $0.hasPrefix("retire") } == ["retire 101"])
+    }
+
+    @Test(arguments: [false, true])
+    func stalePlanCannotCreateOrPromoteDuringStartup(alreadyCreating: Bool) async throws {
+        let config = config(), rig = try Rig()
+        rig.set.setRemote(true)
+        let bypass: @MainActor @Sendable () -> Void = { [weak rig] in
+            guard let rig else { return }
+            rig.windows.beforeSnapshot.withLock { $0 = nil }
+            send(rig, ["Legion"], config)
+        }
+        if alreadyCreating { rig.displays.duringStartup = bypass }
+        else { rig.windows.beforeSnapshot.withLock { $0 = bypass } }
+        send(rig, ["A"], config)
+        await rig.set.idle()
+        let actions = rig.journal.all
+        #expect(actions.filter { $0 == "create" }.count == (alreadyCreating ? 1 : 0))
+        #expect(actions.filter { $0 == "retire 101" }.count == (alreadyCreating ? 1 : 0))
+        #expect(!actions.contains { $0.hasPrefix("main") || $0.hasPrefix("arrange") })
+        #expect(rig.set.state.desks.isEmpty)
+        if alreadyCreating {
+            let born = try #require(rig.displays.createdAt[101])
+            let gone = try #require(rig.displays.retiredAt[101])
+            #expect(gone - born >= ScreenSpec.minimumLifetime)
+        }
+    }
+
+    @Test func delayedRetryCanUseUpdatedPlan() async throws {
+        let rig = try Rig()
+        let screens = ScreenSet(displays: rig.displays, windows: rig.windows, arrangement: rig.arrangement,
+                                timeline: rig.timeline, lane: SerialLane())
+        var plan = ScreenPlan.wishes(config: config(), remote: true, controllers: ["A"], trusted: true)
+        rig.displays.failuresLeft = 1
+        _ = await screens.apply(plan)
+        plan[0].main = false
+        screens.isCurrent = { [plan] in $0 == plan }
+        for task in screens.retries { await task.value }
+        #expect(rig.journal.all.filter { $0 == "create" }.count == 1)
+        _ = await screens.apply(plan)
+        #expect(screens.display(.phone) == 101)
+        #expect(rig.arrangement.main == 1)
+    }
+
+    @Test func cancelledCreationKeepsPendingOfflineRecovery() async throws {
+        let rig = try Rig(), config = config()
+        rig.displays.staysOnline = true
+        rig.set.setRemote(true)
+        send(rig, ["A"], config)
+        await rig.set.idle()
+        send(rig, ["Legion"], config)
+        await rig.set.idle()
+        rig.journal.clear()
+        rig.windows.beforeSnapshot.withLock { hook in
+            hook = { [weak rig] in
+                guard let rig else { return }
+                rig.windows.beforeSnapshot.withLock { $0 = nil }
+                send(rig, ["Legion"], config)
+            }
+        }
+        send(rig, ["A"], config)
+        await rig.set.idle()
+        #expect(!rig.journal.all.contains("create"))
+        rig.displays.goOffline(101)
+        rig.set.settleDisplays()
+        await rig.set.idle()
+        #expect(rig.journal.all.filter { $0 == "restore" }.count == 1)
+    }
+
     @Test func noDisplayOrTouchDoesNotUseGrace() async throws {
         let rig = try Rig()
         var config = AppConfig()
